@@ -90,7 +90,7 @@ interface RowView<Row> {
   check: CheckView | undefined;
   detachMenu: Cleanup | undefined;
 }
-interface HeaderView { readonly cell: HTMLTableCellElement; readonly button: HTMLButtonElement | undefined; readonly icon: SVGPathElement | undefined }
+interface HeaderView { readonly cell: HTMLTableCellElement; readonly button: HTMLButtonElement | undefined; readonly icon: SVGSVGElement | undefined }
 const mounted = new WeakSet<HTMLElement>();
 const immutable = <T>(values: readonly T[]): readonly T[] => Object.freeze([...values]);
 const same = <T>(a: readonly T[], b: readonly T[]) => a.length===b.length&&a.every((item,i)=>Object.is(item,b[i]));
@@ -105,10 +105,22 @@ function columnKeys<Row>(columns: readonly TableColumn<Row>[]) {
   for(const column of columns){if(keys.has(column.key))throw new TypeError('Duplicate table column key: '+column.key);keys.add(column.key);}
 }
 const controlSelector = 'a[href],button,input,select,textarea,label,summary,[tabindex],[contenteditable]:not([contenteditable="false"]),[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="menuitem"],[data-table-ignore-row-selection]';
+// Outline geometry from Tabler Icons v3.51.0 (MIT); see THIRD_PARTY_NOTICES.md.
 const sortPaths = {
-  none:'M7 20V4m-4 4 4-4 4 4M17 4v16m-4-4 4 4 4-4',
-  ascending:'M12 19V5m-6 6 6-6 6 6',
-  descending:'M12 5v14m-6-6 6 6 6-6',
+  "none": [
+    "M3 9l4 -4l4 4m-4 -4v14",
+    "M21 15l-4 4l-4 -4m4 4v-14"
+  ],
+  "ascending": [
+    "M12 5l0 14",
+    "M18 11l-6 -6",
+    "M6 11l6 -6"
+  ],
+  "descending": [
+    "M12 5l0 14",
+    "M18 13l-6 6",
+    "M6 13l6 6"
+  ]
 } as const;
 
 /** Semantic, keyed table renderer; row data and presentation callbacks remain caller-owned. */
@@ -139,6 +151,13 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     node.setAttribute('fill','none');node.setAttribute('stroke','currentColor');node.setAttribute('stroke-width','2');
     node.setAttribute('stroke-linecap','round');node.setAttribute('stroke-linejoin','round');node.setAttribute('aria-hidden','true');node.setAttribute('focusable','false');
     const glyph=doc.createElementNS('http://www.w3.org/2000/svg','path');glyph.setAttribute('d',path);node.append(glyph);return {node,glyph};
+  }
+  function updateSortGlyph(node:SVGSVGElement,direction:keyof typeof sortPaths){
+    if(node.dataset.sortGlyph===direction)return;
+    const paths=sortPaths[direction].map(d=>{
+      const path=doc.createElementNS('http://www.w3.org/2000/svg','path');path.setAttribute('d',d);return path;
+    });
+    node.replaceChildren(...paths);node.dataset.sortGlyph=direction;
   }
   function checkbox():CheckView{
     const node=el('label','palm-ui-checkbox');node.dataset.variant='outline';
@@ -200,11 +219,11 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       if(column.headerAriaLabel!==undefined)cell.setAttribute('aria-label',column.headerAriaLabel);
       const label=el('span','palm-ui-table__header-label');
       content(label,options.renderHeader?.({document:doc,column}),column.label);
-      let button:HTMLButtonElement|undefined,glyph:SVGPathElement|undefined;
+      let button:HTMLButtonElement|undefined,glyph:SVGSVGElement|undefined;
       if(column.sortable){
         cell.dataset.sortable='';button=el('button','palm-ui-table__sort');button.type='button';button.dataset.sortKey=column.key;
         if(column.headerAriaLabel!==undefined)button.setAttribute('aria-label',column.headerAriaLabel);
-        const arrow=svg(sortPaths.none);glyph=arrow.glyph;button.append(label,arrow.node);cell.append(button);
+        const arrow=svg('');glyph=arrow.node;updateSortGlyph(glyph,'none');button.append(label,glyph);cell.append(button);
       }else cell.append(label);
       row.append(cell);headers.set(column.key,{cell,button,icon:glyph});
     }
@@ -281,7 +300,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     for(const [key,header] of headers){
       const direction=sort?.key===key&&header.button?sort.direction:undefined;
       if(direction)header.cell.setAttribute('aria-sort',direction);else header.cell.removeAttribute('aria-sort');
-      header.icon?.setAttribute('d',sortPaths[direction??'none']);
+      if(header.icon)updateSortGlyph(header.icon,direction??'none');
     }
     renderBulk();
   }

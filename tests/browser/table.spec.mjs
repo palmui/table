@@ -62,3 +62,17 @@ test('external sort changes dismiss menus and custom bulk content remains text-s
  const bulk=page.getByRole('button',{name:'Hide'});await expect(bulk).toContainText('<img');await expect(bulk.locator('img')).toHaveCount(0);
  await bulk.focus();await page.evaluate(()=>window.api.binding.setSelectedKeys([]));await expect(page.getByRole('region',{name:'Records'})).toBeFocused();
 });
+
+test('native table sort indicators retain their SVG identity and match shared outlines',async({page})=>{
+  const sort=page.getByRole('table',{name:'Records'}).getByRole('button',{name:'Value',exact:true})
+  const icon=sort.locator('svg')
+  const paths=()=>icon.locator('path').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('d')))
+  await expect(icon).toHaveAttribute('aria-hidden','true')
+  await icon.evaluate(el=>el.setAttribute('data-identity','stable'))
+  expect(await paths()).toEqual(["M3 9l4 -4l4 4m-4 -4v14","M21 15l-4 4l-4 -4m4 4v-14"])
+  await sort.click();expect(await paths()).toEqual(["M12 5l0 14","M18 11l-6 -6","M6 11l6 -6"])
+  await sort.click();expect(await paths()).toEqual(["M12 5l0 14","M18 13l-6 6","M6 13l6 6"])
+  await sort.click();expect(await paths()).toEqual(["M3 9l4 -4l4 4m-4 -4v14","M21 15l-4 4l-4 -4m4 4v-14"])
+  await expect(icon).toHaveAttribute('data-identity','stable')
+  await expect(sort).toBeFocused()
+})
