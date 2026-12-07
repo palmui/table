@@ -1,0 +1,1 @@
+Preserve deterministic sorting and selection across pages, stable typed row identity, strict TypeScript and token-based styles. Do not mix renderer state into the model. Vue adapters belong in palmui/vue. Test missing values, numeric/text comparison, duplicate keys and controlled selections. Do not modify the private source workspace.
