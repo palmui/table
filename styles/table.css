@@ -203,3 +203,5 @@
   .palm-ui-table-bulk-actions .palm-ui-button { min-block-size: var(--palm-control-height-md); }
   .palm-ui-table-bulk-actions__clear.palm-ui-button--icon { --palm-icon-button-size: var(--palm-control-height-md); }
 }
+
+.palm-ui-table-bulk-actions[hidden], .palm-ui-table-bulk-actions [hidden], .palm-ui-table__native-menu-host [hidden] { display: none !important; }

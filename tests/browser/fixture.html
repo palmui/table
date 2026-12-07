@@ -1,0 +1,16 @@
+<!doctype html><html lang="en" data-palm-theme="midnight"><head><meta charset="utf-8"><title>Table contracts</title></head><body><main id="host" style="max-width:680px"><span id="keep">Keep</span></main>
+<script type="module">
+import '@palmui/tokens/palm.css';import '@palmui/styles/index.css';import '@palmui/popover/dropdown-menu.css';import '../../styles/index.css';
+import {mountTable} from '../../dist/index.js';
+const rows=[{id:1,value:'item10'},{id:'1',value:'item2'},{id:3,value:null},{id:4,value:'<img src=x onerror=alert(1)>'}];
+const columns=[{key:'value',label:'Value',sortable:true,value:row=>row.value},{key:'action',label:'Action',value:()=>null}];
+const events=[];
+const options={caption:'Records',rows,columns,rowKey:r=>r.id,selectable:true,selectedKeys:[99],bulkActionsOptions:{position:'inline'},bulkActions:[{id:'hide',label:'Hide'}],
+ rowMenu:r=>[{id:'main',items:[{id:'edit',label:'Edit '+r.id},{id:'disabled',label:'Disabled',disabled:true}]}],
+ renderCell:({document,row,column})=>{if(column.key!=='action')return undefined;const button=document.createElement('button');button.type='button';button.textContent='Inspect '+row.id;return button;},
+ rowSelectionLabel:r=>'Select '+typeof r.id+':'+r.id,
+ onSortChange:sort=>events.push(['sort',sort]),onSelectionChange:keys=>events.push(['selection',keys]),onRowAction:action=>events.push(['row',action.key,action.item.id]),
+ onBulkAction:(action,context)=>{events.push(['bulk',action.id,context.selectedKeys]);context.clearSelection();}
+};
+const binding=mountTable(document.getElementById('host'),options);window.api={binding,rows,columns,options,events,mountTable};document.body.dataset.ready='true';
+</script></body></html>

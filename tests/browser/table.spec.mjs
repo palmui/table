@@ -1,0 +1,55 @@
+import {test,expect} from '@playwright/test';
+test.beforeEach(async({page})=>{await page.goto('/tests/browser/fixture.html');await expect(page.locator('body')).toHaveAttribute('data-ready','true');});
+test('native table uses stable local sorting and preserves row DOM and typed identity',async({page})=>{
+ const table=page.getByRole('table',{name:'Records'}),first=table.locator('tbody tr[data-table-row-key="number:1"]');
+ await first.evaluate(el=>el.dataset.identity='stable');
+ const sort=table.getByRole('button',{name:'Value',exact:true});await sort.click();
+ await expect(table.locator('th[aria-sort]')).toHaveAttribute('aria-sort','ascending');
+ const order=()=>page.evaluate(()=>window.api.binding.getSnapshot().orderedRows.map(x=>x.key));
+ expect(await order()).toEqual([4,'1',1,3]);
+ await expect(first).toHaveAttribute('data-identity','stable');await expect(table.locator('tbody img')).toHaveCount(0);
+ await sort.click();expect(await order()).toEqual([1,'1',4,3]);
+ await sort.click();expect(await order()).toEqual([1,'1',3,4]);await expect(sort).toBeFocused();
+ await page.evaluate(()=>window.api.binding.update({sortMode:'manual'}));await sort.click();
+ expect(await order()).toEqual([1,'1',3,4]);await expect(table.locator('th[aria-sort]')).toHaveAttribute('aria-sort','ascending');
+});
+test('selection preserves hidden keys, mixed checkbox state, ignores interactive descendants and supports bulk actions',async({page})=>{
+ const table=page.getByRole('table',{name:'Records'}),all=table.getByRole('checkbox',{name:'Выбрать все видимые строки'});
+ const row=table.locator('tbody tr[data-table-row-key="number:1"]');
+ await row.getByRole('checkbox').check();await expect(all).toHaveJSProperty('indeterminate',true);
+ await row.getByRole('button',{name:'Inspect 1'}).click({modifiers:['Control']});await expect(row.getByRole('checkbox')).toBeChecked();
+ await row.locator('td,th').nth(1).click({modifiers:['Control']});await expect(row.getByRole('checkbox')).not.toBeChecked();
+ await all.check();await expect(all).toBeChecked();
+ expect(await page.evaluate(()=>window.api.binding.getSnapshot().selectedKeys)).toEqual([99,1,'1',3,4]);
+ await all.uncheck();expect(await page.evaluate(()=>window.api.binding.getSnapshot().selectedKeys)).toEqual([99]);
+ await page.getByRole('button',{name:'Hide',exact:true}).click();
+ expect(await page.evaluate(()=>window.api.events.at(-2))).toEqual(['bulk','hide',[99]]);
+ await expect(page.getByRole('region',{name:'Действия с выбранными строками'})).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'Records'})).toBeFocused();
+});
+test('context menu uses shared keyboard navigation, closes when row removed, and keeps typed action keys',async({page})=>{
+ const row=page.locator('tbody tr[data-table-row-key="string:1"]');
+ await row.focus();await page.keyboard.press('Shift+F10');
+ await expect(page.getByRole('menu')).toBeVisible();await expect(page.getByRole('menuitem',{name:'Edit 1'})).toBeFocused();
+ await page.keyboard.press('Enter');await expect(row).toBeFocused();
+ expect(await page.evaluate(()=>window.api.events.at(-1))).toEqual(['row','1','edit']);
+ await row.click({button:'right'});await expect(page.getByRole('menu')).toBeVisible();
+ await page.evaluate(()=>window.api.binding.update({rows:window.api.rows.filter(r=>typeof r.id!=='string')}));
+ await expect(page.getByRole('menu')).toHaveCount(0);
+ await expect(row).toHaveCount(0);
+});
+test('controlled models reconcile UI, reject duplicate data atomically, and clean up mount ownership',async({page})=>{
+ const region=page.getByRole('region',{name:'Records'}),table=region.getByRole('table'),all=table.getByRole('checkbox',{name:'Выбрать все видимые строки'});
+ await page.evaluate(()=>window.api.binding.update({controlledSelection:true,controlledSort:true}));
+ await all.click();await expect(all).not.toBeChecked();
+ expect(await page.evaluate(()=>window.api.binding.getSnapshot().selectedKeys)).toEqual([99]);
+ await table.getByRole('button',{name:'Value'}).click();await expect(table.locator('th[aria-sort]')).toHaveCount(0);
+ await page.evaluate(()=>{window.api.binding.setSelectedKeys([1]);window.api.binding.setSort({key:'value',direction:'ascending'});});
+ await expect(all).toHaveJSProperty('indeterminate',true);
+ expect(await page.evaluate(()=>{try{window.api.binding.update({rows:[window.api.rows[0],window.api.rows[0]]});return false;}catch{return true;}})).toBe(true);
+ await expect(table.locator('tbody tr')).toHaveCount(4);
+ await page.evaluate(()=>window.api.binding.update({bulkActionsPending:true}));
+ await expect(all).toBeDisabled();await expect(page.getByRole('button',{name:'Hide'})).toBeDisabled();
+ expect(await page.evaluate(()=>{const a=window.api,host=document.getElementById('host');let guard=false;try{a.mountTable(host,a.options)}catch{guard=true}a.binding.destroy();a.binding.destroy();const b=a.mountTable(host,a.options);b.destroy();return guard;})).toBe(true);
+ await expect(region).toHaveCount(0);await expect(page.locator('#keep')).toHaveText('Keep');
+});

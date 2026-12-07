@@ -35,9 +35,21 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test tests/*.test.mjs",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "test:browser": "playwright test",
+    "serve": "vite --host 127.0.0.1 --port 5174 --strictPort"
   },
   "devDependencies": {
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "@playwright/test": "1.65.0",
+    "vite": "8.3.6"
+  },
+  "dependencies": {
+    "@palmui/core": "^0.1.0",
+    "@palmui/popover": "^0.1.0"
+  },
+  "peerDependencies": {
+    "@palmui/tokens": "^0.1.0",
+    "@palmui/styles": "^0.1.0"
   }
 }

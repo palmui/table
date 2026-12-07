@@ -1,0 +1,391 @@
+import { createCleanupScope, createStore, type ReadableStore, type Cleanup } from '@palmui/core';
+import { mountDropdownMenu, type MenuBinding, type MenuGroup, type MenuItem } from '@palmui/popover';
+import { createTableEntries, tableRowIdentity, tableCollator, sortTableRows, nextTableSort, updateTableSelection, tableSelection } from './model.js';
+import type { TableBulkActionsOptions, TableColumn, TableRowEntry, TableRowKey, TableSort, TableValue } from './types.js';
+
+export type TableContent = string | Node | null | undefined;
+export interface NativeTableCellContext<Row> extends TableRowEntry<Row> {
+  readonly document: Document;
+  readonly column: TableColumn<Row>;
+  readonly value: TableValue;
+}
+export interface NativeTableHeaderContext<Row> {
+  readonly document: Document;
+  readonly column: TableColumn<Row>;
+}
+export interface NativeTableBulkAction {
+  readonly id: string;
+  readonly label: string;
+  readonly variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | undefined;
+  readonly disabled?: boolean | undefined;
+}
+export interface NativeTableBulkContext<Row> {
+  readonly selectedKeys: readonly TableRowKey[];
+  readonly visibleSelectedRows: readonly Row[];
+  readonly count: number;
+  readonly pending: boolean;
+  clearSelection(): void;
+}
+export interface NativeTableRowAction<Row> extends TableRowEntry<Row> {
+  readonly item: MenuItem;
+}
+export interface NativeTableOptions<Row> {
+  caption: string;
+  rows: readonly Row[];
+  columns: readonly TableColumn<Row>[];
+  rowKey: (row: Row) => TableRowKey;
+  locale?: string | undefined;
+  hideCaption?: boolean | undefined;
+  striped?: boolean | undefined;
+  gridLines?: boolean | undefined;
+  selectable?: boolean | undefined;
+  modifierRowSelection?: boolean | undefined;
+  sort?: TableSort | null | undefined;
+  sortMode?: 'local' | 'manual' | undefined;
+  selectedKeys?: readonly TableRowKey[] | undefined;
+  controlledSort?: boolean | undefined;
+  controlledSelection?: boolean | undefined;
+  selectAllLabel?: string | undefined;
+  rowSelectionLabel?: ((row: Row) => string) | undefined;
+  emptyText?: string | undefined;
+  /** Return fresh detached content from the given document. Strings are plain text. */
+  renderCell?: ((context: NativeTableCellContext<Row>) => TableContent) | undefined;
+  renderHeader?: ((context: NativeTableHeaderContext<Row>) => TableContent) | undefined;
+  renderEmpty?: ((document: Document) => TableContent) | undefined;
+  rowMenu?: ((row: Row) => readonly MenuGroup[]) | undefined;
+  rowMenuLabel?: string | undefined;
+  bulkActions?: readonly NativeTableBulkAction[] | undefined;
+  bulkActionsOptions?: TableBulkActionsOptions | undefined;
+  bulkActionsPending?: boolean | undefined;
+  bulkActionsLabel?: string | undefined;
+  selectedCountLabel?: ((count: number) => string) | undefined;
+  clearSelectionLabel?: string | undefined;
+  onSortChange?: ((sort: TableSort | null) => void) | undefined;
+  onSelectionChange?: ((keys: readonly TableRowKey[]) => void) | undefined;
+  onRowAction?: ((action: NativeTableRowAction<Row>) => void) | undefined;
+  onBulkAction?: ((action: NativeTableBulkAction, context: NativeTableBulkContext<Row>) => void) | undefined;
+}
+export interface NativeTableState<Row> {
+  readonly sort: Readonly<TableSort> | null;
+  readonly selectedKeys: readonly TableRowKey[];
+  readonly orderedRows: readonly TableRowEntry<Row>[];
+  readonly visibleSelectedRows: readonly Row[];
+  readonly allSelected: boolean;
+  readonly indeterminate: boolean;
+}
+export interface NativeTableBinding<Row> extends ReadableStore<NativeTableState<Row>> {
+  readonly region: HTMLDivElement;
+  setSort(sort: TableSort | null): void;
+  setSelectedKeys(keys: readonly TableRowKey[]): void;
+  clearSelection(): void;
+  update(options: Partial<NativeTableOptions<Row>>): void;
+  focus(options?: FocusOptions): void;
+  destroy(): void;
+}
+interface CheckView { node: HTMLLabelElement; input: HTMLInputElement; sync(checked:boolean,mixed:boolean,disabled:boolean,label:string):void }
+interface RowView<Row> {
+  readonly node: HTMLTableRowElement;
+  entry: TableRowEntry<Row>;
+  check: CheckView | undefined;
+  detachMenu: Cleanup | undefined;
+}
+interface HeaderView { readonly cell: HTMLTableCellElement; readonly button: HTMLButtonElement | undefined; readonly icon: SVGPathElement | undefined }
+const mounted = new WeakSet<HTMLElement>();
+const immutable = <T>(values: readonly T[]): readonly T[] => Object.freeze([...values]);
+const same = <T>(a: readonly T[], b: readonly T[]) => a.length===b.length&&a.every((item,i)=>Object.is(item,b[i]));
+const sortEquals = (a:TableSort|null,b:TableSort|null) => a===b||Boolean(a&&b&&a.key===b.key&&a.direction===b.direction);
+function copySort(sort: TableSort | null | undefined): TableSort | null {
+  if(sort==null)return null;
+  if(typeof sort.key!=='string'||(sort.direction!=='ascending'&&sort.direction!=='descending'))throw new TypeError('Invalid table sort');
+  return Object.freeze({...sort});
+}
+function columnKeys<Row>(columns: readonly TableColumn<Row>[]) {
+  const keys=new Set<string>();
+  for(const column of columns){if(keys.has(column.key))throw new TypeError('Duplicate table column key: '+column.key);keys.add(column.key);}
+}
+const controlSelector = 'a[href],button,input,select,textarea,label,summary,[tabindex],[contenteditable]:not([contenteditable="false"]),[role="button"],[role="link"],[role="checkbox"],[role="switch"],[role="menuitem"],[data-table-ignore-row-selection]';
+const sortPaths = {
+  none:'M7 20V4m-4 4 4-4 4 4M17 4v16m-4-4 4 4 4-4',
+  ascending:'M12 19V5m-6 6 6-6 6 6',
+  descending:'M12 5v14m-6-6 6 6 6-6',
+} as const;
+
+/** Semantic, keyed table renderer; row data and presentation callbacks remain caller-owned. */
+export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>):NativeTableBinding<Row>{
+  const doc=host.ownerDocument,view=doc.defaultView;
+  if(!view||!host.isConnected||mounted.has(host))throw new Error('Table requires a connected, unbound host');
+  const scope=createCleanupScope();
+  let options={...initial},disposed=false;
+  columnKeys(options.columns);
+  let entries=options.columns.length?createTableEntries(options.rows,options.rowKey):[];
+  let sort=copySort(options.sort),selected=immutable([...new Set(options.selectedKeys??[])]);
+  let collator=tableCollator(options.locale);
+  const orderRows=()=>immutable(sortTableRows(entries,options.columns,sort,options.sortMode,collator).map(entry=>Object.freeze(entry)));
+  let ordered=orderRows();
+  let selection=tableSelection(entries,selected);
+  const snapshot=():NativeTableState<Row>=>Object.freeze({sort,selectedKeys:selected,orderedRows:ordered,visibleSelectedRows:immutable(selection.visible.map(entry=>entry.row)),allSelected:selection.allSelected,indeterminate:selection.indeterminate});
+  const store=createStore<NativeTableState<Row>>(snapshot());
+  const el=<K extends keyof HTMLElementTagNameMap>(tag:K,cls='')=>{const node=doc.createElement(tag);node.className=cls;return node;};
+  const text=(node:HTMLElement,value:string)=>{if(node.textContent!==value)node.textContent=value;};
+  function content(target:HTMLElement,value:TableContent,fallback:string){
+    if(typeof value==='string'){text(target,value);return;}
+    if(value&&value.ownerDocument===doc&&!value.isConnected&&!value.contains(target)&&[1,3,11].includes(value.nodeType)){target.replaceChildren(value);return;}
+    text(target,fallback);
+  }
+  function svg(path:string,size=16,viewBox='0 0 24 24'){
+    const node=doc.createElementNS('http://www.w3.org/2000/svg','svg');
+    node.setAttribute('viewBox',viewBox);node.setAttribute('width',String(size));node.setAttribute('height',String(size));
+    node.setAttribute('fill','none');node.setAttribute('stroke','currentColor');node.setAttribute('stroke-width','2');
+    node.setAttribute('stroke-linecap','round');node.setAttribute('stroke-linejoin','round');node.setAttribute('aria-hidden','true');node.setAttribute('focusable','false');
+    const glyph=doc.createElementNS('http://www.w3.org/2000/svg','path');glyph.setAttribute('d',path);node.append(glyph);return {node,glyph};
+  }
+  function checkbox():CheckView{
+    const node=el('label','palm-ui-checkbox');node.dataset.variant='outline';
+    const box=el('span','palm-ui-checkbox__box'),input=el('input','palm-ui-checkbox__input');input.type='checkbox';
+    const outline=svg('M5,10.75 L8.5,14.25 L19.4,2.3 C18.8333333,1.43333333 18.0333333,1 17,1 L4,1 C2.35,1 1,2.35 1,4 L1,17 C1,18.65 2.35,20 4,20 L17,20 C18.65,20 20,18.65 20,17 L20,7.99769186',21,'0 0 21 21').node;
+    const mixed=svg('M6 10.5h9',21,'0 0 21 21').node;
+    outline.setAttribute('class','palm-ui-checkbox__mark');mixed.setAttribute('class','palm-ui-checkbox__mark palm-ui-checkbox__mixed');
+    box.append(input,outline,mixed);node.append(box);
+    return {node,input,sync(checked,indeterminate,disabled,label){
+      input.checked=checked;input.indeterminate=indeterminate;input.disabled=disabled;input.setAttribute('aria-label',label);
+      outline.style.display=indeterminate?'none':'';mixed.style.display=indeterminate?'':'none';
+    }};
+  }
+  const region=el('div','palm-ui-table');region.setAttribute('role','region');region.tabIndex=0;
+  const table=el('table'),caption=el('caption'),captionText=el('span','palm-ui-table__label'),head=el('thead'),body=el('tbody');
+  caption.append(captionText);table.append(caption,head,body);region.append(table);
+  const menuHost=el('div','palm-ui-table__native-menu-host');
+  const bulk=el('div','palm-ui-table-bulk-actions');bulk.setAttribute('role','region');
+  const layout=el('div','palm-ui-table-bulk-actions__layout'),summary=el('strong','palm-ui-table-bulk-actions__summary');
+  summary.setAttribute('role','status');
+  const actions=el('div','palm-ui-table-bulk-actions__controls'),clear=el('button','palm-ui-button palm-ui-button--ghost palm-ui-button--sm palm-ui-button--icon palm-ui-table-bulk-actions__clear');
+  clear.type='button';clear.dataset.effect='bloom';
+  const clearContent=el('span','palm-ui-button__content'),clearIcon=el('span','palm-ui-button__icon');clearIcon.setAttribute('aria-hidden','true');clearIcon.append(svg('M18 6 6 18M6 6l12 12').node);clearContent.append(clearIcon);clear.append(clearContent);layout.append(summary,actions,clear);bulk.append(layout);
+  const emptyRow=el('tr'),emptyCell=el('td','palm-ui-table__empty'),emptyLabel=el('div','palm-ui-table__label');emptyCell.append(emptyLabel);emptyRow.append(emptyCell);
+  const rows=new Map<TableRowKey,RowView<Row>>();
+  const rowByNode=new WeakMap<HTMLTableRowElement,RowView<Row>>();
+  const headers=new Map<string,HeaderView>(),bulkButtons=new Map<HTMLButtonElement,NativeTableBulkAction>();
+  let headerCheck:CheckView|undefined,menu:MenuBinding|undefined;
+  let previousColumns:readonly TableColumn<Row>[]|undefined,previousSelectable:boolean|undefined,previousHeader:NativeTableOptions<Row>['renderHeader'];
+  let previousActions:readonly NativeTableBulkAction[]|undefined;
+  function on<K extends keyof HTMLElementEventMap>(node:HTMLElement,type:K,listener:(event:HTMLElementEventMap[K])=>void){
+    node.addEventListener(type,listener);scope.add(()=>node.removeEventListener(type,listener));
+  }
+  function focus(options?:FocusOptions){if(!disposed)region.focus(options);}
+  function activeElement(){return (region.getRootNode() as Document|ShadowRoot).activeElement;}
+  function ensureMenu(){
+    if(!options.rowMenu){menu?.destroy();menu=undefined;for(const row of rows.values())row.detachMenu=undefined;return;}
+    if(menu){menu.update({label:options.rowMenuLabel});return;}
+    menu=mountDropdownMenu(menuHost,{
+      groups:[],label:options.rowMenuLabel,
+      groupsFor:trigger=>{const row=rowByNode.get(trigger as HTMLTableRowElement);return row?options.rowMenu?.(row.entry.row)??[]:[];},
+      onSelect:(item,trigger)=>{const row=rowByNode.get(trigger as HTMLTableRowElement);if(!disposed&&row&&rows.get(row.entry.key)===row)options.onRowAction?.({...row.entry,item});},
+    });
+  }
+  function bindMenu(row:RowView<Row>){
+    if(menu&&!row.detachMenu)row.detachMenu=menu.bindTrigger(row.node,{contextOnly:true});
+  }
+  function renderHeader(force=false){
+    if(!force&&previousColumns===options.columns&&previousSelectable===Boolean(options.selectable)&&previousHeader===options.renderHeader)return;
+    previousColumns=options.columns;previousSelectable=Boolean(options.selectable);previousHeader=options.renderHeader;headers.clear();headerCheck=undefined;
+    head.replaceChildren();if(!options.columns.length)return;
+    const row=el('tr');
+    if(options.selectable){
+      const cell=el('th','palm-ui-table__selection');cell.scope='col';
+      headerCheck=checkbox();headerCheck.input.dataset.tableSelectAll='';cell.append(headerCheck.node);row.append(cell);
+    }
+    for(const column of options.columns){
+      const cell=el('th');cell.scope='col';if(column.align)cell.dataset.align=column.align;
+      if(column.headerAriaLabel!==undefined)cell.setAttribute('aria-label',column.headerAriaLabel);
+      const label=el('span','palm-ui-table__header-label');
+      content(label,options.renderHeader?.({document:doc,column}),column.label);
+      let button:HTMLButtonElement|undefined,glyph:SVGPathElement|undefined;
+      if(column.sortable){
+        cell.dataset.sortable='';button=el('button','palm-ui-table__sort');button.type='button';button.dataset.sortKey=column.key;
+        if(column.headerAriaLabel!==undefined)button.setAttribute('aria-label',column.headerAriaLabel);
+        const arrow=svg(sortPaths.none);glyph=arrow.glyph;button.append(label,arrow.node);cell.append(button);
+      }else cell.append(label);
+      row.append(cell);headers.set(column.key,{cell,button,icon:glyph});
+    }
+    head.append(row);
+  }
+  function populate(row:RowView<Row>){
+    row.node.replaceChildren();row.check=undefined;
+    if(options.selectable){
+      const cell=el('td','palm-ui-table__selection');row.check=checkbox();row.check.input.dataset.tableSelectRow='';cell.append(row.check.node);row.node.append(cell);
+    }
+    for(const column of options.columns){
+      const cell=el(column.rowHeader?'th':'td');if(column.rowHeader)cell.scope='row';if(column.align)cell.dataset.align=column.align;
+      const value=column.value(row.entry.row);
+      content(cell,options.renderCell?.({document:doc,...row.entry,column,value}),value==null?'—':String(value));
+      row.node.append(cell);
+    }
+  }
+  function renderRows(rebuild=false){
+    const keep=new Set(ordered.map(entry=>entry.key));
+    for(const [key,row] of rows){
+      if(keep.has(key))continue;
+      row.detachMenu?.();rowByNode.delete(row.node);row.node.remove();rows.delete(key);
+    }
+    if(!ordered.length){
+      emptyCell.colSpan=options.columns.length?options.columns.length+(options.selectable?1:0):1;
+      content(emptyLabel,options.renderEmpty?.(doc),options.emptyText??'Нет данных');
+      if(!emptyRow.isConnected)body.append(emptyRow);
+    }else{
+      emptyRow.remove();
+      ordered.forEach((entry,index)=>{
+        let row=rows.get(entry.key);
+        if(!row){
+          const node=el('tr');node.dataset.tableRowKey=tableRowIdentity(entry.key);
+          row={node,entry,check:undefined,detachMenu:undefined};rows.set(entry.key,row);rowByNode.set(node,row);
+          populate(row);
+        }else{
+          const changed=row.entry.row!==entry.row;row.entry=entry;
+          if(changed||rebuild)populate(row);
+        }
+        const before=body.children[index]??null;if(before!==row.node)body.insertBefore(row.node,before);
+        bindMenu(row);
+      });
+    }
+  }
+  function bulkContext():NativeTableBulkContext<Row>{
+    return {selectedKeys:selected,visibleSelectedRows:immutable(selection.visible.map(entry=>entry.row)),count:selected.length,pending:Boolean(options.bulkActionsPending),clearSelection};
+  }
+  function renderBulk(){
+    if(previousActions!==options.bulkActions){
+      previousActions=options.bulkActions;bulkButtons.clear();actions.replaceChildren();
+      for(const action of options.bulkActions??[]){
+        const button=el('button','palm-ui-button palm-ui-button--sm palm-ui-button--'+(action.variant??'secondary'));button.type='button';
+        const label=el('span','palm-ui-button__content');label.textContent=action.label;button.append(label);actions.append(button);bulkButtons.set(button,action);
+      }
+    }
+    const showClear=options.bulkActionsOptions?.showClear!==false;
+    bulk.hidden=!options.selectable||!selected.length||!(options.bulkActions?.length);
+    bulk.dataset.position=options.bulkActionsOptions?.position??'fixed';bulk.dataset.align=options.bulkActionsOptions?.align??'center';
+    bulk.setAttribute('aria-label',options.bulkActionsLabel??'Действия с выбранными строками');
+    if(options.bulkActionsPending)bulk.setAttribute('aria-busy','true');else bulk.removeAttribute('aria-busy');
+    text(summary,options.selectedCountLabel?.(selected.length)??'Выбрано: '+selected.length);
+    layout.toggleAttribute('data-clear',showClear);clear.hidden=!showClear;clear.disabled=Boolean(options.bulkActionsPending);
+    clear.setAttribute('aria-label',options.clearSelectionLabel??'Снять выбор');
+    for(const [button,action] of bulkButtons)button.disabled=Boolean(action.disabled||options.bulkActionsPending);
+  }
+  function renderSelection(){
+    const keys=new Set(selected),pending=Boolean(options.bulkActionsPending);
+    headerCheck?.sync(selection.allSelected,selection.indeterminate,pending||!entries.length,options.selectAllLabel??'Выбрать все видимые строки');
+    for(const [key,row] of rows){
+      const checked=keys.has(key);
+      row.node.toggleAttribute('data-selected',Boolean(options.selectable&&checked));
+      row.check?.sync(checked,false,pending,options.rowSelectionLabel?.(row.entry.row)??'Выбрать строку '+key);
+    }
+    for(const [key,header] of headers){
+      const direction=sort?.key===key&&header.button?sort.direction:undefined;
+      if(direction)header.cell.setAttribute('aria-sort',direction);else header.cell.removeAttribute('aria-sort');
+      header.icon?.setAttribute('d',sortPaths[direction??'none']);
+    }
+    renderBulk();
+  }
+  function render(structure=false){
+    const active=activeElement(),oldRow=active instanceof view!.Element?active.closest<HTMLTableRowElement>('tr'):null;
+    const prior=oldRow?rowByNode.get(oldRow):undefined;
+    const headerKey=active instanceof view!.HTMLElement?active.dataset.sortKey:undefined;
+    const owned=Boolean(active&&(region.contains(active)||bulk.contains(active)));
+    region.setAttribute('aria-label',options.caption);text(captionText,options.caption);
+    caption.classList.toggle('palm-ui-table__caption--hidden',Boolean(options.hideCaption));
+    region.toggleAttribute('data-striped',Boolean(options.striped));region.toggleAttribute('data-grid-lines',Boolean(options.gridLines));
+    renderHeader();renderRows(structure);renderSelection();
+    if(owned&&active instanceof view!.HTMLElement){
+      const after=activeElement();
+      if((!active.isConnected||bulk.hidden&&bulk.contains(active)||active.matches(':disabled,[hidden]'))&&(!after||after===active||after===doc.body||after===doc.documentElement)){
+        const candidate=prior?rows.get(prior.entry.key)?.check?.input:headerKey?headers.get(headerKey)?.button:undefined;
+        (candidate&&!candidate.disabled?candidate:region).focus({preventScroll:true});
+      }else if(active.isConnected&&after===doc.body&&!active.matches(':disabled')&&!bulk.hidden&&bulk.contains(active))active.focus({preventScroll:true});
+      else if(active.isConnected&&after===doc.body&&region.contains(active)&&!active.matches(':disabled'))active.focus({preventScroll:true});
+    }
+  }
+  function publish(){
+    if(disposed)return;
+    const prior=store.getSnapshot();
+    if(prior.sort===sort&&prior.selectedKeys===selected&&prior.orderedRows===ordered)return;
+    store.setSnapshot(snapshot());
+  }
+  function setSort(next:TableSort|null){
+    if(disposed)return;const value=copySort(next);
+    if(sortEquals(sort,value))return;
+    // Calculate order before changing model/DOM so failed accessors do not adopt a partial sort.
+    const result=immutable(sortTableRows(entries,options.columns,value,options.sortMode,collator).map(entry=>Object.freeze(entry)));
+    sort=value;ordered=result;menu?.close(false);render();publish();
+  }
+  function setSelectedKeys(next:readonly TableRowKey[]){
+    if(disposed)return;const keys=[...new Set(next)];if(same(selected,keys)){renderSelection();return;}
+    selected=immutable(keys);selection=tableSelection(entries,selected);renderSelection();publish();
+  }
+  function changeSort(key:string){
+    if(!options.columns.some(column=>column.key===key&&column.sortable))return;
+    const next=nextTableSort(sort,key);
+    if(!options.controlledSort)setSort(next);
+    if(!disposed)options.onSortChange?.(next);
+  }
+  function chooseKeys(keys:readonly TableRowKey[]){
+    if(disposed||!options.selectable||options.bulkActionsPending)return;
+    const next=immutable([...new Set(keys)]);
+    if(!options.controlledSelection)setSelectedKeys(next);
+    if(!disposed){options.onSelectionChange?.(next);renderSelection();}
+  }
+  function clearSelection(){
+    if(disposed||options.bulkActionsPending||!options.selectable)return;
+    const before=activeElement();chooseKeys([]);
+    if(!disposed&&!selected.length&&(before===clear||before&&bulk.contains(before)))focus({preventScroll:true});
+  }
+  function update(next:Partial<NativeTableOptions<Row>>){
+    if(disposed)return;
+    const previous=options,config={...options,...next};
+    columnKeys(config.columns);
+    const rebuild=config.columns!==previous.columns||Boolean(config.selectable)!==Boolean(previous.selectable)||config.renderCell!==previous.renderCell;
+    const dataChanged=Object.hasOwn(next,'rows')||config.rowKey!==previous.rowKey||config.columns!==previous.columns;
+    const nextEntries=dataChanged?(config.columns.length?createTableEntries(config.rows,config.rowKey):[]):entries;
+    const proposed=Object.hasOwn(next,'sort')?copySort(next.sort):sort,nextSort=sortEquals(sort,proposed)?sort:proposed;
+    const nextCollator=config.locale!==previous.locale?tableCollator(config.locale):collator;
+    const nextOrdered=dataChanged||nextSort!==sort||nextCollator!==collator||config.sortMode!==previous.sortMode?
+      immutable(sortTableRows(nextEntries,config.columns,nextSort,config.sortMode,nextCollator).map(entry=>Object.freeze(entry))):ordered;
+    const proposedKeys=Object.hasOwn(next,'selectedKeys')?[...new Set(next.selectedKeys??[])]:selected;
+    options=config;entries=nextEntries;sort=nextSort;collator=nextCollator;ordered=nextOrdered;
+    if(!same(selected,proposedKeys))selected=immutable(proposedKeys);
+    selection=tableSelection(entries,selected);
+    if(dataChanged||rebuild||config.rowMenu!==previous.rowMenu||sort!==proposed)menu?.close(false);
+    ensureMenu();render(rebuild);publish();
+  }
+  try{
+    mounted.add(host);scope.add(()=>mounted.delete(host));scope.add(store.destroy);
+    host.append(region,menuHost,bulk);scope.add(()=>{region.remove();menuHost.remove();bulk.remove();});
+    scope.add(()=>{menu?.destroy();rows.clear();headers.clear();bulkButtons.clear();});
+    ensureMenu();render(true);
+    on(region,'click',event=>{
+      const target=event.target;
+      if(event.defaultPrevented||!(target instanceof view!.Element))return;
+      const sortButton=target.closest<HTMLButtonElement>('button[data-sort-key]');
+      if(sortButton&&head.contains(sortButton)){changeSort(sortButton.dataset.sortKey??'');return;}
+      if(!options.selectable||options.modifierRowSelection===false||options.bulkActionsPending||event.button!==0||(!event.ctrlKey&&!event.metaKey))return;
+      const node=target.closest<HTMLTableRowElement>('tr'),row=node?rowByNode.get(node):undefined;
+      if(!row||!body.contains(row.node))return;
+      const control=target.closest(controlSelector);
+      if(control&&control!==row.node&&row.node.contains(control))return;
+      event.preventDefault();chooseKeys(updateTableSelection(selected,[row.entry.key],!selected.includes(row.entry.key)));
+    });
+    on(region,'change',event=>{
+      const input=event.target;if(!(input instanceof view!.HTMLInputElement))return;
+      if(input===headerCheck?.input)chooseKeys(updateTableSelection(selected,entries.map(entry=>entry.key),input.checked));
+      else{
+        const tr=input.closest<HTMLTableRowElement>('tr'),row=tr?rowByNode.get(tr):undefined;
+        if(row&&input===row.check?.input)chooseKeys(updateTableSelection(selected,[row.entry.key],input.checked));
+      }
+      if(!disposed)renderSelection();
+    });
+    on(clear,'click',clearSelection);
+    on(actions,'click',event=>{
+      const target=event.target;if(!(target instanceof view!.Element)||options.bulkActionsPending||!selected.length||!options.selectable)return;
+      const button=target.closest<HTMLButtonElement>('button'),action=button?bulkButtons.get(button):undefined;
+      if(action&&!action.disabled)options.onBulkAction?.(action,bulkContext());
+    });
+  }catch(error){scope.dispose();throw error;}
+  return {region,getSnapshot:store.getSnapshot,subscribe:store.subscribe,setSort,setSelectedKeys,clearSelection,update,focus,destroy(){if(disposed)return;disposed=true;scope.dispose();}};
+}
