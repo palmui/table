@@ -53,3 +53,12 @@ test('controlled models reconcile UI, reject duplicate data atomically, and clea
  expect(await page.evaluate(()=>{const a=window.api,host=document.getElementById('host');let guard=false;try{a.mountTable(host,a.options)}catch{guard=true}a.binding.destroy();a.binding.destroy();const b=a.mountTable(host,a.options);b.destroy();return guard;})).toBe(true);
  await expect(region).toHaveCount(0);await expect(page.locator('#keep')).toHaveText('Keep');
 });
+
+test('external sort changes dismiss menus and custom bulk content remains text-safe',async({page})=>{
+ const row=page.locator('tbody tr[data-table-row-key="number:1"]');await row.focus();await page.keyboard.press('Shift+F10');
+ await expect(page.getByRole('menu')).toBeVisible();
+ await page.evaluate(()=>window.api.binding.update({sort:{key:'value',direction:'descending'},renderBulkAction:()=>'<img src=x onerror=alert(1)>'}));
+ await expect(page.getByRole('menu')).toHaveCount(0);
+ const bulk=page.getByRole('button',{name:'Hide'});await expect(bulk).toContainText('<img');await expect(bulk.locator('img')).toHaveCount(0);
+ await bulk.focus();await page.evaluate(()=>window.api.binding.setSelectedKeys([]));await expect(page.getByRole('region',{name:'Records'})).toBeFocused();
+});

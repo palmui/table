@@ -55,6 +55,7 @@ export interface NativeTableOptions<Row> {
   rowMenu?: ((row: Row) => readonly MenuGroup[]) | undefined;
   rowMenuLabel?: string | undefined;
   bulkActions?: readonly NativeTableBulkAction[] | undefined;
+  renderBulkAction?: ((action: NativeTableBulkAction, document: Document) => TableContent) | undefined;
   bulkActionsOptions?: TableBulkActionsOptions | undefined;
   bulkActionsPending?: boolean | undefined;
   bulkActionsLabel?: string | undefined;
@@ -167,7 +168,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   const headers=new Map<string,HeaderView>(),bulkButtons=new Map<HTMLButtonElement,NativeTableBulkAction>();
   let headerCheck:CheckView|undefined,menu:MenuBinding|undefined;
   let previousColumns:readonly TableColumn<Row>[]|undefined,previousSelectable:boolean|undefined,previousHeader:NativeTableOptions<Row>['renderHeader'];
-  let previousActions:readonly NativeTableBulkAction[]|undefined;
+  let previousActions:readonly NativeTableBulkAction[]|undefined,previousBulkRenderer:NativeTableOptions<Row>['renderBulkAction'];
   function on<K extends keyof HTMLElementEventMap>(node:HTMLElement,type:K,listener:(event:HTMLElementEventMap[K])=>void){
     node.addEventListener(type,listener);scope.add(()=>node.removeEventListener(type,listener));
   }
@@ -252,11 +253,11 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     return {selectedKeys:selected,visibleSelectedRows:immutable(selection.visible.map(entry=>entry.row)),count:selected.length,pending:Boolean(options.bulkActionsPending),clearSelection};
   }
   function renderBulk(){
-    if(previousActions!==options.bulkActions){
-      previousActions=options.bulkActions;bulkButtons.clear();actions.replaceChildren();
+    if(previousActions!==options.bulkActions||previousBulkRenderer!==options.renderBulkAction){
+      previousActions=options.bulkActions;previousBulkRenderer=options.renderBulkAction;bulkButtons.clear();actions.replaceChildren();
       for(const action of options.bulkActions??[]){
         const button=el('button','palm-ui-button palm-ui-button--sm palm-ui-button--'+(action.variant??'secondary'));button.type='button';
-        const label=el('span','palm-ui-button__content');label.textContent=action.label;button.append(label);actions.append(button);bulkButtons.set(button,action);
+        const label=el('span','palm-ui-button__content');content(label,options.renderBulkAction?.(action,doc),action.label);button.setAttribute('aria-label',action.label);button.append(label);actions.append(button);bulkButtons.set(button,action);
       }
     }
     const showClear=options.bulkActionsOptions?.showClear!==false;
@@ -317,7 +318,10 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   }
   function setSelectedKeys(next:readonly TableRowKey[]){
     if(disposed)return;const keys=[...new Set(next)];if(same(selected,keys)){renderSelection();return;}
-    selected=immutable(keys);selection=tableSelection(entries,selected);renderSelection();publish();
+    const active=activeElement(),bulkFocused=active&&bulk.contains(active);
+    selected=immutable(keys);selection=tableSelection(entries,selected);renderSelection();
+    if(bulkFocused&&bulk.hidden)focus({preventScroll:true});
+    publish();
   }
   function changeSort(key:string){
     if(!options.columns.some(column=>column.key===key&&column.sortable))return;
@@ -344,6 +348,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     const dataChanged=Object.hasOwn(next,'rows')||config.rowKey!==previous.rowKey||config.columns!==previous.columns;
     const nextEntries=dataChanged?(config.columns.length?createTableEntries(config.rows,config.rowKey):[]):entries;
     const proposed=Object.hasOwn(next,'sort')?copySort(next.sort):sort,nextSort=sortEquals(sort,proposed)?sort:proposed;
+    const sortChanged=nextSort!==sort;
     const nextCollator=config.locale!==previous.locale?tableCollator(config.locale):collator;
     const nextOrdered=dataChanged||nextSort!==sort||nextCollator!==collator||config.sortMode!==previous.sortMode?
       immutable(sortTableRows(nextEntries,config.columns,nextSort,config.sortMode,nextCollator).map(entry=>Object.freeze(entry))):ordered;
@@ -351,7 +356,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     options=config;entries=nextEntries;sort=nextSort;collator=nextCollator;ordered=nextOrdered;
     if(!same(selected,proposedKeys))selected=immutable(proposedKeys);
     selection=tableSelection(entries,selected);
-    if(dataChanged||rebuild||config.rowMenu!==previous.rowMenu||sort!==proposed)menu?.close(false);
+    if(dataChanged||rebuild||config.rowMenu!==previous.rowMenu||sortChanged)menu?.close(false);
     ensureMenu();render(rebuild);publish();
   }
   try{
