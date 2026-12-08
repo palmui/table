@@ -259,7 +259,10 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       if(!emptyRow.isConnected)body.append(emptyRow);
     }else{
       emptyRow.remove();
-      ordered.forEach((entry,index)=>{
+      // Walk sibling links instead of repeatedly indexing a live HTMLCollection
+      // whose cache may be invalidated by every insertion during sorting.
+      let cursor:Element|null=body.firstElementChild;
+      for(const entry of ordered){
         let row=rows.get(entry.key);
         if(!row){
           const node=el('tr');node.dataset.tableRowKey=tableRowIdentity(entry.key);
@@ -269,9 +272,10 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
           const changed=row.entry.row!==entry.row;row.entry=entry;
           if(changed||rebuild)populate(row);
         }
-        const before=body.children[index]??null;if(before!==row.node)body.insertBefore(row.node,before);
+        if(cursor!==row.node)body.insertBefore(row.node,cursor);
+        cursor=row.node.nextElementSibling;
         bindMenu(row);
-      });
+      }
     }
   }
   function bulkContext():NativeTableBulkContext<Row>{

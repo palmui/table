@@ -1,0 +1,40 @@
+import {test,expect} from '@playwright/test';
+
+test('large semantic tables retain row identity, sorting and selection across mount and teardown',async({page})=>{
+ test.setTimeout(120000);
+ await page.goto('/tests/browser/fixture.html');
+ await expect(page.locator('body')).toHaveAttribute('data-ready','true');
+ const results=await page.evaluate(()=>{
+   const {mountTable}=window.api;
+   const samples=[];
+   for(const count of [100,1000,10000]){
+     const host=document.createElement('div');document.body.append(host);
+     const rows=Array.from({length:count},(_,id)=>({id,value:count-id}));
+     let binding,reads=0;
+     const measure=fn=>{const start=performance.now();fn();return performance.now()-start;};
+     try{
+       const mountMs=measure(()=>{binding=mountTable(host,{caption:'Scale test',rows,rowKey:row=>row.id,
+         columns:[{key:'value',label:'Value',sortable:true,value:row=>row.value,sortValue:row=>{reads++;return row.value;}}],
+         selectable:true,selectedKeys:[-1]});});
+       const body=host.querySelector('tbody'),retained=body.firstElementChild;
+       const sortMs=measure(()=>binding.setSort({key:'value',direction:'ascending'}));
+       const ordered=binding.getSnapshot().orderedRows;
+       const selectionMs=measure(()=>binding.setSelectedKeys([-1,0,count-1]));
+       const state=binding.getSnapshot();
+       const invariants={rows:body.children.length,first:ordered[0].key,last:ordered.at(-1).key,
+         retained:body.lastElementChild===retained,accessorReads:reads,selected:[...state.selectedKeys],
+         visibleSelected:state.visibleSelectedRows.length,mixed:state.indeterminate};
+       const destroyMs=measure(()=>binding.destroy());binding=undefined;
+       samples.push({count,mountMs,sortMs,selectionMs,destroyMs,...invariants,remainingNodes:host.children.length});
+     }finally{binding?.destroy();host.remove();}
+   }
+   return samples;
+ });
+ for(const sample of results){
+   const {count,mountMs,sortMs,selectionMs,destroyMs,...invariants}=sample;
+   expect(invariants).toEqual({rows:count,first:count-1,last:0,retained:true,accessorReads:count,
+     selected:[-1,0,count-1],visibleSelected:2,mixed:true,remainingNodes:0});
+   // Record timings without machine-dependent pass/fail thresholds.
+   console.log('TABLE_SCALE '+JSON.stringify({count,mountMs,sortMs,selectionMs,destroyMs}));
+ }
+});
