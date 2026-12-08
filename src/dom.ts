@@ -179,7 +179,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   const layout=el('div','palm-ui-table-bulk-actions__layout'),summary=el('strong','palm-ui-table-bulk-actions__summary');
   summary.setAttribute('role','status');
   const actions=el('div','palm-ui-table-bulk-actions__controls'),clear=el('button','palm-ui-button palm-ui-button--ghost palm-ui-button--sm palm-ui-button--icon palm-ui-table-bulk-actions__clear');
-  clear.type='button';clear.dataset.effect='bloom';
+  clear.type='button';clear.dataset.effect='scale-fill';
   const clearContent=el('span','palm-ui-button__content'),clearIcon=el('span','palm-ui-button__icon');clearIcon.setAttribute('aria-hidden','true');clearIcon.append(svg('M18 6 6 18M6 6l12 12').node);clearContent.append(clearIcon);clear.append(clearContent);layout.append(summary,actions,clear);bulk.append(layout);
   const emptyRow=el('tr'),emptyCell=el('td','palm-ui-table__empty'),emptyLabel=el('div','palm-ui-table__label');emptyCell.append(emptyLabel);emptyRow.append(emptyCell);
   const rows=new Map<TableRowKey,RowView<Row>>();
