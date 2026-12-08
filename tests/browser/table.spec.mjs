@@ -152,3 +152,32 @@ test('rejected controlled select-all restores the mixed native state',async({pag
  await expect(all).not.toBeChecked();
  expect(await page.evaluate(()=>window.api.binding.getSnapshot().selectedKeys)).toEqual([99,1]);
 });
+
+for (const mode of ['open','closed']) {
+ test('table retains focused controls through sorting in '+mode+' nested shadow roots',async({page})=>{
+  const result=await page.evaluate(mode=>{
+   const {mountTable}=window.api;
+   const outer=document.createElement('div');document.body.prepend(outer);
+   const inner=document.createElement('div');outer.attachShadow({mode:'closed'}).append(inner);
+   const root=inner.attachShadow({mode}),host=document.createElement('div'),sibling=document.createElement('button');root.append(host,sibling);
+   const rows=Array.from({length:20},(_,id)=>({id,value:20-id}));
+   const binding=mountTable(host,{caption:'Shadow table',rows,rowKey:row=>row.id,columns:[{key:'value',label:'Value',sortable:true,value:row=>row.value}],selectable:true,rowMenu:()=>[{id:'g',items:[{id:'one',label:'Inspect'}]}]});
+   try{
+    const row=host.querySelector('tbody tr[data-table-row-key="number:19"]'),input=row.querySelector('input');
+    input.focus();const before=root.activeElement===input;
+    binding.setSort({key:'value',direction:'ascending'});
+    const sorted=root.activeElement===input&&host.querySelector('tbody tr')===row;
+    row.focus();const key=new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,composed:true,cancelable:true});row.dispatchEvent(key);
+    const menu=host.querySelector('[role=menu]'),item=menu.querySelector('[role=menuitem]');
+    const opened=menu.matches(':popover-open')&&root.activeElement===item;
+    item.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,composed:true,cancelable:true}));
+    const restored=root.activeElement===row;
+    input.focus();binding.update({rows:rows.filter(r=>r.id!==19)});
+    const removed=root.activeElement===binding.region;
+    sibling.focus();binding.setSort(null);const untouched=root.activeElement===sibling;
+    return {before,sorted,opened,restored,removed,untouched};
+   }finally{binding.destroy();outer.remove();}
+  },mode);
+  expect(result).toEqual({before:true,sorted:true,opened:true,restored:true,removed:true,untouched:true});
+ });
+}

@@ -325,11 +325,12 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     renderHeader();renderRows(structure);renderSelection();
     if(owned&&active instanceof view!.HTMLElement){
       const after=activeElement();
-      if((!active.isConnected||bulk.hidden&&bulk.contains(active)||active.matches(':disabled,[hidden]'))&&(!after||after===active||after===doc.body||after===doc.documentElement)){
+      const lost=!after||after===doc.body||after===doc.documentElement;
+      if((!active.isConnected||bulk.hidden&&bulk.contains(active)||active.matches(':disabled,[hidden]'))&&(lost||after===active)){
         const candidate=prior?rows.get(prior.entry.key)?.check?.input:headerKey?headers.get(headerKey)?.button:undefined;
         (candidate&&!candidate.disabled?candidate:region).focus({preventScroll:true});
-      }else if(active.isConnected&&after===doc.body&&!active.matches(':disabled')&&!bulk.hidden&&bulk.contains(active))active.focus({preventScroll:true});
-      else if(active.isConnected&&after===doc.body&&region.contains(active)&&!active.matches(':disabled'))active.focus({preventScroll:true});
+      }else if(active.isConnected&&lost&&!active.matches(':disabled')&&!bulk.hidden&&bulk.contains(active))active.focus({preventScroll:true});
+      else if(active.isConnected&&lost&&region.contains(active)&&!active.matches(':disabled'))active.focus({preventScroll:true});
     }
   }
   function publish(){
