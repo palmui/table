@@ -28,13 +28,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: palmui/styles
-          ref: 98e1457aa50010d5544a4cac20fec6f3037b1bb2
+          ref: 8cc8fc3566659b084dfab461d8363f6877319a67
           path: .dependencies/styles
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: palmui/popover
-          ref: 23b37d0dcc48264bb6ff26dbb314039ee7de53ed
+          ref: b21824ca5886fd4f8162b00bc46d6f0d6be2f2a9
           path: .dependencies/popover
           persist-credentials: false
       - run: |
