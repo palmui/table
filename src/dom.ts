@@ -364,7 +364,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       setSelectedKeys(next);
       if(!same(selected,next))return;
     }
-    if(!disposed){options.onSelectionChange?.(next);if(!disposed)renderSelection();}
+    if(!disposed)options.onSelectionChange?.(next);
   }
   function clearSelection(){
     if(disposed||options.bulkActionsPending||!options.selectable)return;
@@ -409,12 +409,27 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     });
     on(region,'change',event=>{
       const input=event.target;if(!(input instanceof view!.HTMLInputElement))return;
-      if(input===headerCheck?.input)chooseKeys(updateTableSelection(selected,entries.map(entry=>entry.key),input.checked));
-      else{
-        const tr=input.closest<HTMLTableRowElement>('tr'),row=tr?rowByNode.get(tr):undefined;
-        if(row&&input===row.check?.input)chooseKeys(updateTableSelection(selected,[row.entry.key],input.checked));
+      const isHeader=input===headerCheck?.input;
+      const tr=isHeader?null:input.closest<HTMLTableRowElement>('tr');
+      const row=tr?rowByNode.get(tr):undefined;
+      if(!isHeader&&(!row||input!==row.check?.input))return;
+      try{
+        chooseKeys(updateTableSelection(selected,isHeader?entries.map(entry=>entry.key):[row!.entry.key],input.checked));
+      }finally{
+        // Native checkbox activation changes live properties even when the
+        // controlled proposal is rejected. Reconcile only the actual input.
+        // A synchronous callback may have replaced the row or destroyed us.
+        if(!disposed){
+          if(input===headerCheck?.input){
+            if(input.checked!==selection.allSelected)input.checked=selection.allSelected;
+            if(input.indeterminate!==selection.indeterminate)input.indeterminate=selection.indeterminate;
+          }else if(row&&rows.get(row.entry.key)===row&&input===row.check?.input){
+            const checked=selected.includes(row.entry.key);
+            if(input.checked!==checked)input.checked=checked;
+            if(input.indeterminate)input.indeterminate=false;
+          }
+        }
       }
-      if(!disposed)renderSelection();
     });
     on(clear,'click',clearSelection);
     on(actions,'click',event=>{

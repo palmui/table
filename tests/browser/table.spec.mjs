@@ -122,3 +122,33 @@ test('changing one selected key does not mutate an unrelated row',async({page})=
  expect(result).toEqual({untouched:0,disabled:true});
  await expect(page.locator('tbody tr[data-table-row-key="number:1"] input')).toBeChecked();
 });
+
+test('native selection renders once and ignores unrelated cell change events',async({page})=>{
+ const result=await page.evaluate(()=>{
+  const {binding}=window.api;
+  let reads=0;
+  binding.update({rowSelectionLabel:row=>{reads++;return 'Select '+row.id;}});
+  reads=0;
+  const row=binding.region.querySelector('tbody tr[data-table-row-key="number:1"]');
+  const input=document.createElement('input');row.lastElementChild.append(input);
+  input.dispatchEvent(new Event('change',{bubbles:true}));
+  const unrelated=reads;
+  row.querySelector('input[data-table-select-row]').click();
+  const accepted=reads;
+  const selected=binding.getSnapshot().selectedKeys;
+  binding.update({controlledSelection:true});
+  reads=0;
+  row.querySelector('input[data-table-select-row]').click();
+  return {unrelated,accepted,selected,rejected:reads,checked:row.querySelector('input[data-table-select-row]').checked,after:binding.getSnapshot().selectedKeys};
+ });
+ expect(result).toEqual({unrelated:0,accepted:4,selected:[99,1],rejected:0,checked:true,after:[99,1]});
+});
+test('rejected controlled select-all restores the mixed native state',async({page})=>{
+ await page.evaluate(()=>window.api.binding.update({controlledSelection:true,selectedKeys:[99,1]}));
+ const all=page.getByRole('checkbox',{name:'Выбрать все видимые строки'});
+ await expect(all).toHaveJSProperty('indeterminate',true);
+ await all.click();
+ await expect(all).toHaveJSProperty('indeterminate',true);
+ await expect(all).not.toBeChecked();
+ expect(await page.evaluate(()=>window.api.binding.getSnapshot().selectedKeys)).toEqual([99,1]);
+});
