@@ -105,3 +105,20 @@ test('selection callback may destroy the table without further presentation call
  expect(result).toBe(0);
  await expect(page.getByRole('table',{name:'Records'})).toHaveCount(0);
 });
+
+test('changing one selected key does not mutate an unrelated row',async({page})=>{
+ const result=await page.evaluate(()=>{
+  const {binding}=window.api;
+  const row=binding.region.querySelector('tbody tr[data-table-row-key="string:1"]');
+  const observer=new MutationObserver(()=>{});
+  observer.observe(row,{subtree:true,attributes:true,childList:true,characterData:true});
+  binding.setSelectedKeys([99,1]);
+  const untouched=observer.takeRecords().length;
+  binding.update({bulkActionsPending:true});
+  const disabled=row.querySelector('input').disabled;
+  observer.disconnect();
+  return {untouched,disabled};
+ });
+ expect(result).toEqual({untouched:0,disabled:true});
+ await expect(page.locator('tbody tr[data-table-row-key="number:1"] input')).toBeChecked();
+});

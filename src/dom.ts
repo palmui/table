@@ -167,8 +167,14 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     outline.setAttribute('class','palm-ui-checkbox__mark');mixed.setAttribute('class','palm-ui-checkbox__mark palm-ui-checkbox__mixed');
     box.append(input,outline,mixed);node.append(box);
     return {node,input,sync(checked,indeterminate,disabled,label){
-      input.checked=checked;input.indeterminate=indeterminate;input.disabled=disabled;input.setAttribute('aria-label',label);
-      outline.style.display=indeterminate?'none':'';mixed.style.display=indeterminate?'':'none';
+      // Compare live properties so rejected native edits are still reconciled.
+      if(input.checked!==checked)input.checked=checked;
+      if(input.indeterminate!==indeterminate)input.indeterminate=indeterminate;
+      if(input.disabled!==disabled)input.disabled=disabled;
+      if(input.getAttribute('aria-label')!==label)input.setAttribute('aria-label',label);
+      const outlineDisplay=indeterminate?'none':'',mixedDisplay=indeterminate?'':'none';
+      if(outline.style.display!==outlineDisplay)outline.style.display=outlineDisplay;
+      if(mixed.style.display!==mixedDisplay)mixed.style.display=mixedDisplay;
     }};
   }
   const region=el('div','palm-ui-table');region.setAttribute('role','region');region.tabIndex=0;
