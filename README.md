@@ -1,11 +1,48 @@
 # Palm UI Table
 
-Framework-independent row identity, stable sorting, visible-page selection and bulk-action selection semantics. The model accepts typed string or finite numeric keys and rejects duplicate keys. Sorting is stable, locale-aware for strings, numeric for numbers, and places missing values last in both directions. Manual sorting leaves the input order untouched. Hidden-page selections are preserved.
+Native semantic data tables and headless row models with local/manual sorting, typed row identity, page selection, row menus and bulk actions.
 
-Import @palmui/tokens/palm.css and @palmui/styles/index.css before @palmui/table/styles.css. The model does not depend on Vue or the DOM. The native renderer uses the shared @palmui/core lifecycle and @palmui/popover menu. Independent npm publication is pending.
+## Setup
 
-## Native table
+Source-package documentation for 0.1.0; registry availability is not assumed. Obtain compatible source-built archives of core, tokens, styles, popover, table; the [gallery bootstrap](https://github.com/palmui/palmui.github.io/blob/main/scripts/bootstrap.mjs) records the pinned dependency set and packaging order. Install the matching archives in the consumer application. For styled DOM controls, import:
 
-`mountTable(host, options)` creates a semantic captioned HTML table with stable keyed rows, local/manual sorting, native checkboxes (including mixed state), modifier selection, context-menu keyboard navigation and a configurable bulk-actions panel. Import shared styles, table CSS and `@palmui/popover/dropdown-menu.css`. The host must be connected and its existing children are preserved. Call `update(partialOptions)`, `setSort()`, `setSelectedKeys()`, `clearSelection()`, `getSnapshot()`, `subscribe()`, `focus()` and `destroy()`. Controlled flags propose changes through callbacks until the caller commits them. Keys outside the current page survive select-all and deselect-all. Replace rows/columns immutably; custom presentation callbacks return plain text or fresh detached DOM nodes from the supplied document. They must not move existing nodes or own unmanaged external resources. Bulk and row actions are descriptors and callbacks; the application owns business changes. No Vue scoped slots, virtual scrolling or asynchronous fetching are included. Import @palmui/styles and tokens before table CSS.
+```ts
+import '@palmui/tokens/palm.css';
+import '@palmui/styles/index.css';
+import '@palmui/table/styles.css';
+```
+
+## Usage
+
+Given a connected `<div id="staff"></div>`:
+
+```ts
+import { mountTable } from '@palmui/table';
+import '@palmui/popover/dropdown-menu.css';
+
+const table = mountTable(document.querySelector<HTMLElement>('#staff')!, {
+  caption: 'Staff',
+  rows: [{ id: 1, name: 'Ada' }, { id: 2, name: 'Grace' }],
+  rowKey: row => row.id,
+  columns: [{ key: 'name', label: 'Name', value: row => row.name, sortable: true }],
+  selectable: true,
+  onSelectionChange: console.log,
+});
+// On teardown: table.destroy();
+```
+
+## API overview
+
+The model accepts typed string or finite numeric keys and rejects duplicate keys. Sorting is stable, locale-aware for strings, numeric for numbers, and places missing values last in both directions. Manual sorting leaves the input order untouched. Hidden-page selections are preserved.
+
+### Native table
+
+`mountTable(host, options)` creates a semantic captioned HTML table with stable keyed rows, local/manual sorting, native checkboxes (including mixed state), modifier selection, context-menu keyboard navigation and a configurable bulk-actions panel. Import shared styles, table CSS and `@palmui/popover/dropdown-menu.css`. The host must be connected and its existing children are preserved. Call `update(partialOptions)`, `setSort()`, `setSelectedKeys()`, `clearSelection()`, `getSnapshot()`, `subscribe()`, `focus()` and `destroy()`. Controlled flags propose changes through callbacks until the caller commits them. Keys outside the current page survive select-all and deselect-all. Replace rows/columns immutably; custom presentation callbacks return plain text or fresh detached DOM nodes from the supplied document. They must not move existing nodes or own unmanaged external resources. Bulk and row actions are descriptors and callbacks; the application owns business changes. No Vue scoped slots, virtual scrolling or asynchronous fetching are included.
 
 `renderBulkAction(action, document)` customizes action contents while keeping their accessible labels and pending/disabled policy. Changing the external sort closes any open row menu; clearing the selection restores focus from the removed bulk panel.
+
+## Component guides
+
+[table](https://github.com/palmui/palmui.github.io/blob/main/docs/components/table.md). [Vue adapter](https://github.com/palmui/vue/tree/main/packages/table). The gallery uses pinned dependencies; its examples are not a complete reference for every source revision.
+
+MIT — [license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md).
