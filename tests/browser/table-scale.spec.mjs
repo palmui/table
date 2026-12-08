@@ -43,24 +43,24 @@ test('large context-menu tables update only the affected triggers and release th
  test.setTimeout(120000);
  await page.goto('/tests/browser/fixture.html');await expect(page.locator('body')).toHaveAttribute('data-ready','true');
  const result=await page.evaluate(()=>{
-  const host=document.createElement('div');document.body.append(host);
+  const host=document.createElement('div');host.style.cssText='position:fixed;top:24px;left:24px;width:440px;height:340px;overflow:auto';document.body.append(host);
   const rows=Array.from({length:3000},(_,id)=>({id,value:id}));
   let calls=0;
   const start=performance.now();
   const binding=window.api.mountTable(host,{caption:'Context scale',rows,rowKey:row=>row.id,columns:[{key:'value',label:'Value',value:row=>row.value}],
    rowMenu:()=>{calls++;return [{id:'g',items:[{id:'inspect',label:'Inspect'}]}]}});
-  const mountMs=performance.now()-start,body=host.querySelector('tbody'),first=body.firstElementChild,last=body.lastElementChild;
+  const mountMs=performance.now()-start,body=host.querySelector('tbody'),first=body.firstElementChild,second=first.nextElementSibling,last=body.lastElementChild;
   const observer=new MutationObserver(()=>{});
   observer.observe(body,{subtree:true,attributes:true,attributeFilter:['aria-expanded','aria-controls','aria-haspopup']});
   const invoke=row=>row.dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,cancelable:true}));
   try{
    invoke(first);const initial=observer.takeRecords();
-   invoke(last);const switched=observer.takeRecords();
+   invoke(second);const switched=observer.takeRecords();
    const changed=[...new Set(switched.map(record=>record.target))];
    const expanded=body.querySelectorAll('tr[aria-expanded=true]').length;
    binding.destroy();
-   const clean=host.children.length===0&&!first.hasAttribute('aria-haspopup')&&!last.hasAttribute('aria-haspopup');
-   return {mountMs,calls,initial:initial.length,changed:changed.length,onlyTouched:changed.every(node=>node===first||node===last),expanded,clean};
+   const clean=host.children.length===0&&!first.hasAttribute('aria-haspopup')&&!second.hasAttribute('aria-haspopup')&&!last.hasAttribute('aria-haspopup');
+   return {mountMs,calls,initial:initial.length,changed:changed.length,onlyTouched:changed.every(node=>node===first||node===second),expanded,clean};
   }finally{observer.disconnect();binding.destroy();host.remove();}
  });
  console.log('TABLE_CONTEXT_SCALE '+JSON.stringify(result));
