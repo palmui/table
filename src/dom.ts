@@ -345,14 +345,20 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   function changeSort(key:string){
     if(!options.columns.some(column=>column.key===key&&column.sortable))return;
     const next=nextTableSort(sort,key);
-    if(!options.controlledSort)setSort(next);
+    if(!options.controlledSort){
+      setSort(next);
+      if(!sortEquals(sort,next))return;
+    }
     if(!disposed)options.onSortChange?.(next);
   }
   function chooseKeys(keys:readonly TableRowKey[]){
     if(disposed||!options.selectable||options.bulkActionsPending)return;
     const next=immutable([...new Set(keys)]);
-    if(!options.controlledSelection)setSelectedKeys(next);
-    if(!disposed){options.onSelectionChange?.(next);renderSelection();}
+    if(!options.controlledSelection){
+      setSelectedKeys(next);
+      if(!same(selected,next))return;
+    }
+    if(!disposed){options.onSelectionChange?.(next);if(!disposed)renderSelection();}
   }
   function clearSelection(){
     if(disposed||options.bulkActionsPending||!options.selectable)return;

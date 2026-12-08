@@ -76,3 +76,32 @@ test('native table sort indicators retain their SVG identity and match shared ou
   await expect(icon).toHaveAttribute('data-identity','stable')
   await expect(sort).toBeFocused()
 })
+
+test('synchronous table subscribers can supersede local sort and selection without stale proposals',async({page})=>{
+ await page.evaluate(()=>{
+   const {binding}=window.api;
+   binding.subscribe(()=>{
+     const state=binding.getSnapshot();
+     if(state.sort?.direction==='ascending')binding.setSort({key:'value',direction:'descending'});
+     if(state.selectedKeys.includes(1))binding.setSelectedKeys([99,4]);
+   });
+ });
+ const table=page.getByRole('table',{name:'Records'});
+ await table.getByRole('button',{name:'Value',exact:true}).click();
+ await expect(table.locator('th[aria-sort]')).toHaveAttribute('aria-sort','descending');
+ await table.locator('tbody tr[data-table-row-key="number:1"]').getByRole('checkbox').click();
+ await expect(table.locator('tbody tr[data-table-row-key="number:1"]').getByRole('checkbox')).not.toBeChecked();
+ expect(await page.evaluate(()=>window.api.binding.getSnapshot().selectedKeys)).toEqual([99,4]);
+ expect(await page.evaluate(()=>window.api.events)).toEqual([]);
+});
+test('selection callback may destroy the table without further presentation callbacks',async({page})=>{
+ const result=await page.evaluate(()=>{
+   const {binding}=window.api;
+   let afterDestroy=0,dead=false;
+   binding.update({rowSelectionLabel:()=>{if(dead)afterDestroy++;return 'Select';},onSelectionChange:()=>{binding.destroy();dead=true;}});
+   binding.region.querySelector('input[data-table-select-row]').click();
+   return afterDestroy;
+ });
+ expect(result).toBe(0);
+ await expect(page.getByRole('table',{name:'Records'})).toHaveCount(0);
+});
