@@ -91,6 +91,15 @@ interface RowView<Row> {
   detachMenu: Cleanup | undefined;
 }
 interface HeaderView { readonly cell: HTMLTableCellElement; readonly button: HTMLButtonElement | undefined; readonly icon: SVGSVGElement | undefined }
+interface PreparedCell { readonly value:TableValue; readonly content:TableContent }
+interface PreparedPresentation {
+  readonly header:readonly TableContent[]|undefined;
+  readonly cells:ReadonlyMap<TableRowKey,readonly PreparedCell[]>;
+  readonly empty:TableContent;
+  readonly bulk:readonly TableContent[]|undefined;
+  readonly labels:ReadonlyMap<TableRowKey,string>|undefined;
+  readonly count:string;
+}
 const mounted = new WeakSet<HTMLElement>();
 const immutable = <T>(values: readonly T[]): readonly T[] => Object.freeze([...values]);
 const same = <T>(a: readonly T[], b: readonly T[]) => a.length===b.length&&a.every((item,i)=>Object.is(item,b[i]));
@@ -211,8 +220,50 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   function bindMenu(row:RowView<Row>){
     if(menu&&!row.detachMenu)row.detachMenu=menu.bindTrigger(row.node,{contextOnly:true});
   }
-  function renderHeader(force=false){
-    if(!force&&previousColumns===options.columns&&previousSelectable===Boolean(options.selectable)&&previousHeader===options.renderHeader)return;
+  // Prepare consumer content before adopting model state or modifying the live tree.
+  function preparePresentation(config:NativeTableOptions<Row>,order:readonly TableRowEntry<Row>[],keys:readonly TableRowKey[],structure:boolean,full=true):PreparedPresentation|undefined{
+    const ticket=revision,superseded=Symbol();
+    const current=<T>(value:T):T=>{
+      if(disposed||ticket!==revision)throw superseded;
+      return value;
+    };
+    try{
+      current(undefined);
+      let header:TableContent[]|undefined,empty:TableContent=undefined,bulkContent:TableContent[]|undefined,labels:Map<TableRowKey,string>|undefined;
+      const cells=new Map<TableRowKey,PreparedCell[]>();
+      if(full){
+        if(previousColumns!==config.columns||previousSelectable!==Boolean(config.selectable)||previousHeader!==config.renderHeader)
+          header=config.columns.map(column=>current(config.renderHeader?.({document:doc,column})));
+        if(!order.length)empty=current(config.renderEmpty?.(doc));
+        else for(const entry of order){
+          const row=rows.get(entry.key);
+          if(!row||row.entry.row!==entry.row||structure){
+            cells.set(entry.key,config.columns.map(column=>{
+              const value=current(column.value(entry.row));
+              return {value,content:current(config.renderCell?.({document:doc,...entry,column,value}))};
+            }));
+          }
+        }
+      }
+      const labelFor=config.rowSelectionLabel;
+      if(config.selectable&&labelFor){
+        labels=new Map();
+        // Preserve the established iteration order of retained rows, then new ones.
+        const nextEntries=new Map(order.map(entry=>[entry.key,entry]));
+        for(const key of rows.keys()){
+          const entry=nextEntries.get(key);
+          if(entry){labels.set(key,current(labelFor(entry.row)));nextEntries.delete(key);}
+        }
+        for(const [key,entry] of nextEntries)labels.set(key,current(labelFor(entry.row)));
+      }
+      if(previousActions!==config.bulkActions||previousBulkRenderer!==config.renderBulkAction)
+        bulkContent=(config.bulkActions??[]).map(action=>current(config.renderBulkAction?.(action,doc)));
+      const count=current(config.selectedCountLabel?.(keys.length))??'Выбрано: '+keys.length;
+      return current({header,cells,empty,bulk:bulkContent,labels,count});
+    }catch(error){if(error===superseded)return undefined;throw error;}
+  }
+  function renderHeader(prepared:readonly TableContent[]|undefined){
+    if(!prepared)return;
     previousColumns=options.columns;previousSelectable=Boolean(options.selectable);previousHeader=options.renderHeader;headers.clear();headerCheck=undefined;
     head.replaceChildren();if(!options.columns.length)return;
     const row=el('tr');
@@ -220,11 +271,12 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       const cell=el('th','palm-ui-table__selection');cell.scope='col';
       headerCheck=checkbox();headerCheck.input.dataset.tableSelectAll='';cell.append(headerCheck.node);row.append(cell);
     }
+    let index=0;
     for(const column of options.columns){
       const cell=el('th');cell.scope='col';if(column.align)cell.dataset.align=column.align;
       if(column.headerAriaLabel!==undefined)cell.setAttribute('aria-label',column.headerAriaLabel);
       const label=el('span','palm-ui-table__header-label');
-      content(label,options.renderHeader?.({document:doc,column}),column.label);
+      content(label,prepared[index++],column.label);
       let button:HTMLButtonElement|undefined,glyph:SVGSVGElement|undefined;
       if(column.sortable){
         cell.dataset.sortable='';button=el('button','palm-ui-table__sort');button.type='button';button.dataset.sortKey=column.key;
@@ -235,15 +287,16 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     }
     head.append(row);
   }
-  function populate(row:RowView<Row>){
+  function populate(row:RowView<Row>,prepared:readonly PreparedCell[]){
     row.node.replaceChildren();row.check=undefined;
     if(options.selectable){
       const cell=el('td','palm-ui-table__selection');row.check=checkbox();row.check.input.dataset.tableSelectRow='';cell.append(row.check.node);row.node.append(cell);
     }
+    let index=0;
     for(const column of options.columns){
       const cell=el(column.rowHeader?'th':'td');if(column.rowHeader)cell.scope='row';if(column.align)cell.dataset.align=column.align;
-      const value=column.value(row.entry.row);
-      content(cell,options.renderCell?.({document:doc,...row.entry,column,value}),value==null?'—':String(value));
+      const {value,content:preparedContent}=prepared[index++]!;
+      content(cell,preparedContent,value==null?'—':String(value));
       row.node.append(cell);
     }
   }
@@ -284,7 +337,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     for(let index=tails.at(-1)??-1;index>=0;index=parents[index]!)stable.push(index);
     return stable.reverse();
   }
-  function renderRows(rebuild=false){
+  function renderRows(prepared:PreparedPresentation){
     const keep=new Set(ordered.map(entry=>entry.key));
     for(const [key,row] of rows){
       if(keep.has(key))continue;
@@ -292,7 +345,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     }
     if(!ordered.length){
       emptyCell.colSpan=options.columns.length?options.columns.length+(options.selectable?1:0):1;
-      content(emptyLabel,options.renderEmpty?.(doc),options.emptyText??'Нет данных');
+      content(emptyLabel,prepared.empty,options.emptyText??'Нет данных');
       if(!emptyRow.isConnected)body.append(emptyRow);
     }else{
       emptyRow.remove();
@@ -306,11 +359,9 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
         if(!row){
           const node=el('tr');node.dataset.tableRowKey=tableRowIdentity(entry.key);
           row={node,entry,check:undefined,detachMenu:undefined};rows.set(entry.key,row);rowByNode.set(node,row);
-          populate(row);
-        }else{
-          const changed=row.entry.row!==entry.row;row.entry=entry;
-          if(changed||rebuild)populate(row);
-        }
+        }else row.entry=entry;
+        const cells=prepared.cells.get(entry.key);
+        if(cells)populate(row,cells);
         if(stable){
           const nextStable=stable[stableIndex];
           if(index===nextStable)stableIndex++;
@@ -329,12 +380,13 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   function bulkContext():NativeTableBulkContext<Row>{
     return {selectedKeys:selected,visibleSelectedRows:immutable(selection.visible.map(entry=>entry.row)),count:selected.length,pending:Boolean(options.bulkActionsPending),clearSelection};
   }
-  function renderBulk(){
-    if(previousActions!==options.bulkActions||previousBulkRenderer!==options.renderBulkAction){
+  function renderBulk(prepared:PreparedPresentation){
+    if(prepared.bulk){
       previousActions=options.bulkActions;previousBulkRenderer=options.renderBulkAction;bulkButtons.clear();actions.replaceChildren();
+      let index=0;
       for(const action of options.bulkActions??[]){
         const button=el('button','palm-ui-button palm-ui-button--sm palm-ui-button--'+(action.variant??'secondary'));button.type='button';
-        const label=el('span','palm-ui-button__content');content(label,options.renderBulkAction?.(action,doc),action.label);button.setAttribute('aria-label',action.label);button.append(label);actions.append(button);bulkButtons.set(button,action);
+        const label=el('span','palm-ui-button__content');content(label,prepared.bulk[index++],action.label);button.setAttribute('aria-label',action.label);button.append(label);actions.append(button);bulkButtons.set(button,action);
       }
     }
     const showClear=options.bulkActionsOptions?.showClear!==false;
@@ -342,27 +394,27 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     bulk.dataset.position=options.bulkActionsOptions?.position??'fixed';bulk.dataset.align=options.bulkActionsOptions?.align??'center';
     bulk.setAttribute('aria-label',options.bulkActionsLabel??'Действия с выбранными строками');
     if(options.bulkActionsPending)bulk.setAttribute('aria-busy','true');else bulk.removeAttribute('aria-busy');
-    text(summary,options.selectedCountLabel?.(selected.length)??'Выбрано: '+selected.length);
+    text(summary,prepared.count);
     layout.toggleAttribute('data-clear',showClear);clear.hidden=!showClear;clear.disabled=Boolean(options.bulkActionsPending);
     clear.setAttribute('aria-label',options.clearSelectionLabel??'Снять выбор');
     for(const [button,action] of bulkButtons)button.disabled=Boolean(action.disabled||options.bulkActionsPending);
   }
-  function renderSelection(){
+  function renderSelection(prepared:PreparedPresentation){
     const keys=new Set(selected),pending=Boolean(options.bulkActionsPending);
     headerCheck?.sync(selection.allSelected,selection.indeterminate,pending||!entries.length,options.selectAllLabel??'Выбрать все видимые строки');
     for(const [key,row] of rows){
       const checked=keys.has(key);
       row.node.toggleAttribute('data-selected',Boolean(options.selectable&&checked));
-      row.check?.sync(checked,false,pending,options.rowSelectionLabel?.(row.entry.row)??'Выбрать строку '+key);
+      row.check?.sync(checked,false,pending,prepared.labels?.get(key)??'Выбрать строку '+key);
     }
     for(const [key,header] of headers){
       const direction=sort?.key===key&&header.button?sort.direction:undefined;
       if(direction)header.cell.setAttribute('aria-sort',direction);else header.cell.removeAttribute('aria-sort');
       if(header.icon)updateSortGlyph(header.icon,direction??'none');
     }
-    renderBulk();
+    renderBulk(prepared);
   }
-  function render(structure=false){
+  function render(prepared:PreparedPresentation){
     const active=activeElement(),oldRow=active instanceof view!.Element?active.closest<HTMLTableRowElement>('tr'):null;
     const prior=oldRow?rowByNode.get(oldRow):undefined;
     const headerKey=active instanceof view!.HTMLElement?active.dataset.sortKey:undefined;
@@ -370,7 +422,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     region.setAttribute('aria-label',options.caption);text(captionText,options.caption);
     caption.classList.toggle('palm-ui-table__caption--hidden',Boolean(options.hideCaption));
     region.toggleAttribute('data-striped',Boolean(options.striped));region.toggleAttribute('data-grid-lines',Boolean(options.gridLines));
-    renderHeader();renderRows(structure);renderSelection();
+    renderHeader(prepared.header);renderRows(prepared);renderSelection(prepared);
     if(!disposed&&owned&&active instanceof view!.HTMLElement){
       const after=activeElement();
       // The current tree may be empty because focus moved to an enclosing tree.
@@ -396,22 +448,27 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     const result=immutable(sortTableRows(entries,options.columns,value,options.sortMode,collator).map(entry=>Object.freeze(entry)));
     // A user accessor can synchronously commit a newer model or destroy us.
     if(disposed||ticket!==revision)return false;
+    const prepared=preparePresentation(options,result,selected,false);
+    if(!prepared)return false;
     revision++;
-    sort=value;ordered=result;menu?.close(false);render();publish();
+    sort=value;ordered=result;menu?.close(false);render(prepared);publish();
     return !disposed&&sortEquals(sort,value);
   }
   function setSort(next:TableSort|null){applySort(next);}
-  function setSelectedKeys(next:readonly TableRowKey[]){
-    if(disposed)return;
+  function applySelection(next:readonly TableRowKey[]):boolean{
+    if(disposed)return false;
     const ticket=revision,keys=[...new Set(next)];
-    if(disposed||ticket!==revision)return;
-    if(same(selected,keys)){renderSelection();return;}
+    if(disposed||ticket!==revision)return false;
+    const prepared=preparePresentation(options,ordered,keys,false,false);
+    if(!prepared)return false;
+    if(same(selected,keys)){renderSelection(prepared);return !disposed&&same(selected,keys);}
     const active=activeElement(),bulkFocused=active&&bulk.contains(active);
     revision++;
-    selected=immutable(keys);selection=tableSelection(entries,selected);renderSelection();
+    selected=immutable(keys);selection=tableSelection(entries,selected);renderSelection(prepared);
     if(bulkFocused&&bulk.hidden&&canRestoreFocus(region,active??undefined))focus({preventScroll:true});
-    publish();
+    publish();return !disposed&&same(selected,keys);
   }
+  function setSelectedKeys(next:readonly TableRowKey[]){applySelection(next);}
   function changeSort(key:string){
     if(!options.columns.some(column=>column.key===key&&column.sortable))return;
     const next=nextTableSort(sort,key);
@@ -421,10 +478,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   function chooseKeys(keys:readonly TableRowKey[]){
     if(disposed||!options.selectable||options.bulkActionsPending)return;
     const next=immutable([...new Set(keys)]);
-    if(!options.controlledSelection){
-      setSelectedKeys(next);
-      if(!same(selected,next))return;
-    }
+    if(!options.controlledSelection&&!applySelection(next))return;
     if(!disposed)options.onSelectionChange?.(next);
   }
   function clearSelection(){
@@ -448,18 +502,23 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       immutable(sortTableRows(nextEntries,config.columns,nextSort,config.sortMode,nextCollator).map(entry=>Object.freeze(entry))):ordered;
     const proposedKeys=Object.hasOwn(next,'selectedKeys')?[...new Set(next.selectedKeys??[])]:selected;
     if(disposed||ticket!==revision)return;
+    const prepared=preparePresentation(config,nextOrdered,proposedKeys,rebuild);
+    if(!prepared)return;
     revision++;
     options=config;entries=nextEntries;sort=nextSort;collator=nextCollator;ordered=nextOrdered;
     if(!same(selected,proposedKeys))selected=immutable(proposedKeys);
     selection=tableSelection(entries,selected);
     if(dataChanged||rebuild||config.rowMenu!==previous.rowMenu||sortChanged)menu?.close(false);
-    ensureMenu();render(rebuild);publish();
+    ensureMenu();render(prepared);publish();
   }
   try{
     mounted.add(host);scope.add(()=>mounted.delete(host));scope.add(store.destroy);
     host.append(region,menuHost,bulk);scope.add(()=>{region.remove();menuHost.remove();bulk.remove();});
     scope.add(()=>{menu?.destroy();rows.clear();headers.clear();bulkButtons.clear();});
-    ensureMenu();render(true);
+    ensureMenu();
+    const prepared=preparePresentation(options,ordered,selected,true);
+    if(!prepared)throw Error('Table mount superseded');
+    render(prepared);
     on(region,'click',event=>{
       const target=event.target;
       if(event.defaultPrevented||!(target instanceof view!.Element))return;
