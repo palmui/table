@@ -1,6 +1,8 @@
 import {test,expect} from './coverage-fixture.mjs';
 
 test.beforeEach(async({page})=>{
+ // The matrix measures synchronous lifecycle, not exit animation timing.
+ await page.emulateMedia({reducedMotion:'reduce'});
  await page.goto('/tests/browser/fixture.html');
  await expect(page.locator('body')).toHaveAttribute('data-ready','true');
 });
@@ -75,3 +77,30 @@ for(const mode of ['document','open','closed']){
   }
  }
 }
+
+
+test('a closing animated row menu cannot dispatch an old action for a replacement row',async({page})=>{
+ await page.emulateMedia({reducedMotion:'no-preference'});
+ const errors=[];page.on('pageerror',error=>errors.push(error.message));
+ const result=await page.evaluate(()=>{
+  const {binding,rows,events}=window.api;
+  const row=()=>binding.region.querySelector('tbody tr[data-table-row-key="number:1"]');
+  const menu=()=>document.querySelector('#host [role=menu]');
+  const open=()=>{const el=row();el.focus();el.dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,cancelable:true}));};
+  open();
+  const panel=menu(),stale=panel.querySelector('[role=menuitem]');
+  // Keep the existing exit animation long enough to inspect its real inert
+  // state and dispatch a retained stale DOM click before it finishes.
+  const style=document.createElement('style');style.textContent='.palm-ui-dropdown-menu[data-palm-popup-closing]{animation-duration:2s!important}';document.head.append(style);
+  binding.update({rows:rows.map(r=>r.id===1?{...r,value:'replacement'}:r),rowMenu:r=>[{id:'g',items:[{id:'current',label:'Current '+r.value}]}]});
+  const closing={expanded:row().getAttribute('aria-expanded'),inert:panel.inert,leaving:panel.hasAttribute('data-palm-popup-closing'),topLayer:panel.matches(':popover-open')};
+  stale.click();const obsolete=events.slice();
+  open();
+  const current=menu().querySelector('[role=menuitem]'),label=current.textContent,ready=!menu().inert&&!menu().hasAttribute('data-palm-popup-closing');
+  current.click();style.remove();
+  return {closing,obsolete,label,ready,events:events.slice(),expanded:row().getAttribute('aria-expanded')};
+ });
+ expect(result).toEqual({closing:{expanded:'false',inert:true,leaving:true,topLayer:true},obsolete:[],label:'Current replacement',ready:true,events:[['row',1,'current']],expanded:'false'});
+ await expect(page.locator('#host [role=menu]')).toBeHidden();
+ expect(errors).toEqual([]);
+});
