@@ -1,17 +1,32 @@
 import {test,expect} from './coverage-fixture.mjs';
 test.beforeEach(async({page})=>{await page.goto('/tests/browser/fixture.html');await expect(page.locator('body')).toHaveAttribute('data-ready','true');});
 test('native table uses stable local sorting and preserves row DOM and typed identity',async({page})=>{
- const table=page.getByRole('table',{name:'Records'}),first=table.locator('tbody tr[data-table-row-key="number:1"]');
- await first.evaluate(el=>el.dataset.identity='stable');
- const sort=table.getByRole('button',{name:'Value',exact:true});await sort.click();
- await expect(table.locator('th[aria-sort]')).toHaveAttribute('aria-sort','ascending');
- const order=()=>page.evaluate(()=>window.api.binding.getSnapshot().orderedRows.map(x=>x.key));
- expect(await order()).toEqual([4,'1',1,3]);
- await expect(first).toHaveAttribute('data-identity','stable');await expect(table.locator('tbody img')).toHaveCount(0);
- await sort.click();expect(await order()).toEqual([1,'1',4,3]);
- await sort.click();expect(await order()).toEqual([1,'1',3,4]);await expect(sort).toBeFocused();
- await page.evaluate(()=>window.api.binding.update({sortMode:'manual'}));await sort.click();
- expect(await order()).toEqual([1,'1',3,4]);await expect(table.locator('th[aria-sort]')).toHaveAttribute('aria-sort','ascending');
+ const table=page.getByRole('table',{name:'Records'}),sort=table.getByRole('button',{name:'Value',exact:true});
+ const original=await table.locator('tbody').evaluateHandle(body=>new Map([...body.rows].map(row=>[row.dataset.tableRowKey,row])));
+ const check=async(keys,direction)=>{
+  const result=await table.locator('tbody').evaluate((body,initial)=>{
+   const rows=[...body.rows];
+   return {model:window.api.binding.getSnapshot().orderedRows.map(entry=>entry.key),
+    dom:rows.map(row=>row.dataset.tableRowKey),values:rows.map(row=>row.cells[1].textContent),
+    sameNodes:rows.every(row=>initial.get(row.dataset.tableRowKey)===row)};
+  },original);
+  const values=new Map([[1,'item10'],['1','item2'],[3,'—'],[4,'<img src=x onerror=alert(1)>']]);
+  expect(result).toEqual({model:keys,dom:keys.map(key=>typeof key+':'+String(key)),values:keys.map(key=>values.get(key)),sameNodes:true});
+  if(direction)await expect(table.locator('th[aria-sort]')).toHaveAttribute('aria-sort',direction);
+  else await expect(table.locator('th[aria-sort]')).toHaveCount(0);
+ };
+ try{
+  await check([1,'1',3,4],null);
+  await sort.click();await check([4,'1',1,3],'ascending');
+  await expect(table.locator('tbody img')).toHaveCount(0);
+  await sort.click();await check([1,'1',4,3],'descending');
+  await sort.click();await check([1,'1',3,4],null);await expect(sort).toBeFocused();
+  await page.evaluate(()=>window.api.binding.update({sortMode:'manual'}));await sort.click();
+  await check([1,'1',3,4],'ascending');
+  expect(await page.evaluate(()=>window.api.events)).toEqual([
+   ['sort',{key:'value',direction:'ascending'}],['sort',{key:'value',direction:'descending'}],['sort',null],['sort',{key:'value',direction:'ascending'}],
+  ]);
+ }finally{await original.dispose();}
 });
 test('selection preserves hidden keys, mixed checkbox state, ignores interactive descendants and supports bulk actions',async({page})=>{
  const table=page.getByRole('table',{name:'Records'}),all=table.getByRole('checkbox',{name:'Выбрать все видимые строки'});
@@ -44,10 +59,31 @@ test('controlled models reconcile UI, reject duplicate data atomically, and clea
  await all.click();await expect(all).not.toBeChecked();
  expect(await page.evaluate(()=>window.api.binding.getSnapshot().selectedKeys)).toEqual([99]);
  await table.getByRole('button',{name:'Value'}).click();await expect(table.locator('th[aria-sort]')).toHaveCount(0);
+ expect(await page.evaluate(()=>window.api.events)).toEqual([['selection',[99,1,'1',3,4]],['sort',{key:'value',direction:'ascending'}]]);
  await page.evaluate(()=>{window.api.binding.setSelectedKeys([1]);window.api.binding.setSort({key:'value',direction:'ascending'});});
  await expect(all).toHaveJSProperty('indeterminate',true);
- expect(await page.evaluate(()=>{try{window.api.binding.update({rows:[window.api.rows[0],window.api.rows[0]]});return false;}catch{return true;}})).toBe(true);
+ const rejected=await page.evaluate(()=>{
+  const {binding,rows}=window.api,prior=binding.getSnapshot(),body=binding.region.querySelector('tbody'),original=[...body.rows],notifications=[];
+  const stop=binding.subscribe(()=>notifications.push(binding.getSnapshot()));
+  let error;
+  try{binding.update({rows:[rows[0],rows[0]],caption:'Rejected'});}catch(e){error=e.message;}finally{stop();}
+  const current=binding.region.querySelector('tbody');
+  return {error,sameSnapshot:binding.getSnapshot()===prior,sameBody:current===body,
+   sameRows:current.rows.length===original.length&&[...current.rows].every((row,i)=>row===original[i]),caption:binding.region.querySelector('caption').textContent,notifications:notifications.length};
+ });
+ expect(rejected).toEqual({error:'Duplicate table row key: number:1',sameSnapshot:true,sameBody:true,sameRows:true,caption:'Records',notifications:0});
  await expect(table.locator('tbody tr')).toHaveCount(4);
+ expect(await page.evaluate(()=>window.api.events)).toEqual([['selection',[99,1,'1',3,4]],['sort',{key:'value',direction:'ascending'}]]);
+ await page.evaluate(()=>{
+  const {binding}=window.api;
+  binding.update({onSelectionChange:keys=>{window.api.events.push(['selection',keys]);binding.setSelectedKeys(keys);},
+   onSortChange:sort=>{window.api.events.push(['sort',sort]);binding.setSort(sort);}});
+ });
+ await all.click();await expect(all).toBeChecked();
+ expect(await page.evaluate(()=>window.api.binding.getSnapshot().selectedKeys)).toEqual([1,'1',3,4]);
+ await table.getByRole('button',{name:'Value'}).click();
+ await expect(table.locator('th[aria-sort]')).toHaveAttribute('aria-sort','descending');
+ expect(await page.evaluate(()=>window.api.events.slice(-2))).toEqual([['selection',[1,'1',3,4]],['sort',{key:'value',direction:'descending'}]]);
  await page.evaluate(()=>window.api.binding.update({bulkActionsPending:true}));
  await expect(all).toBeDisabled();await expect(page.getByRole('button',{name:'Hide'})).toBeDisabled();
  expect(await page.evaluate(()=>{const a=window.api,host=document.getElementById('host');let guard=false;try{a.mountTable(host,a.options)}catch{guard=true}a.binding.destroy();a.binding.destroy();const b=a.mountTable(host,a.options);b.destroy();return guard;})).toBe(true);
@@ -68,13 +104,19 @@ test('native table sort indicators retain their SVG identity and match shared ou
   const icon=sort.locator('svg')
   const paths=()=>icon.locator('path').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('d')))
   await expect(icon).toHaveAttribute('aria-hidden','true')
-  await icon.evaluate(el=>el.setAttribute('data-identity','stable'))
-  expect(await paths()).toEqual(["M3 9l4 -4l4 4m-4 -4v14","M21 15l-4 4l-4 -4m4 4v-14"])
-  await sort.click();expect(await paths()).toEqual(["M12 5l0 14","M18 11l-6 -6","M6 11l6 -6"])
-  await sort.click();expect(await paths()).toEqual(["M12 5l0 14","M18 13l-6 6","M6 13l6 6"])
-  await sort.click();expect(await paths()).toEqual(["M3 9l4 -4l4 4m-4 -4v14","M21 15l-4 4l-4 -4m4 4v-14"])
-  await expect(icon).toHaveAttribute('data-identity','stable')
-  await expect(sort).toBeFocused()
+  const original=await icon.elementHandle();
+  try{
+   expect(await paths()).toEqual(["M3 9l4 -4l4 4m-4 -4v14","M21 15l-4 4l-4 -4m4 4v-14"]);
+   for(const expected of [
+    ["M12 5l0 14","M18 11l-6 -6","M6 11l6 -6"],
+    ["M12 5l0 14","M18 13l-6 6","M6 13l6 6"],
+    ["M3 9l4 -4l4 4m-4 -4v14","M21 15l-4 4l-4 -4m4 4v-14"],
+   ]){
+    await sort.click();expect(await paths()).toEqual(expected);
+    expect(await icon.evaluate((node,initial)=>node===initial,original)).toBe(true);
+    await expect(sort).toBeFocused();
+   }
+  }finally{await original.dispose()}
 })
 
 test('synchronous table subscribers can supersede local sort and selection without stale proposals',async({page})=>{
