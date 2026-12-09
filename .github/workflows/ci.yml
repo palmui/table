@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: palmui/popover
-          ref: efe0b1ded277f8955d40127f531919384aaf1e48
+          ref: bbc5a8dfaef361aae935b48f3d5eadfa0808b7ed
           path: .dependencies/popover
           persist-credentials: false
       - run: |
