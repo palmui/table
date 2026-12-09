@@ -16,14 +16,19 @@ test('large semantic tables retain row identity, sorting and selection across mo
        const mountMs=measure(()=>{binding=mountTable(host,{caption:'Scale test',rows,rowKey:row=>row.id,
          columns:[{key:'value',label:'Value',sortable:true,value:row=>row.value,sortValue:row=>{reads++;return row.value;}}],
          selectable:true,selectedKeys:[-1]});});
-       const body=host.querySelector('tbody'),retained=body.firstElementChild;
+       const body=host.querySelector('tbody'),originals=[...body.rows];
        const sortMs=measure(()=>binding.setSort({key:'value',direction:'ascending'}));
        const ordered=binding.getSnapshot().orderedRows;
        const selectionMs=measure(()=>binding.setSelectedKeys([-1,0,count-1]));
-       const state=binding.getSnapshot();
-       const invariants={rows:body.children.length,first:ordered[0].key,last:ordered.at(-1).key,
-         retained:body.lastElementChild===retained,accessorReads:reads,selected:[...state.selectedKeys],
-         visibleSelected:state.visibleSelectedRows.length,mixed:state.indeterminate};
+       const state=binding.getSnapshot(),rendered=[...body.rows];
+       const invariants={rows:rendered.length,first:ordered[0].key,last:ordered.at(-1).key,
+         retained:rendered.length===count&&rendered.every((row,i)=>row===originals[count-1-i]),
+         order:ordered.length===count&&ordered.every((entry,i)=>entry.key===count-1-i&&entry.row===rows[count-1-i]),
+         renderedValues:rendered.length===count&&rendered.every((row,i)=>row.lastElementChild.textContent===String(i+1)),
+         accessorReads:reads,selected:[...state.selectedKeys],
+         visibleSelected:state.visibleSelectedRows.map(row=>row.id),mixed:state.indeterminate,
+         checked:rendered.filter(row=>row.querySelector('input[data-table-select-row]').checked).map(row=>row.dataset.tableRowKey),
+         headerMixed:host.querySelector('input[data-table-select-all]').indeterminate};
        const destroyMs=measure(()=>binding.destroy());binding=undefined;
        samples.push({count,mountMs,sortMs,selectionMs,destroyMs,...invariants,remainingNodes:host.children.length});
      }finally{binding?.destroy();host.remove();}
@@ -33,7 +38,8 @@ test('large semantic tables retain row identity, sorting and selection across mo
  for(const sample of results){
    const {count,mountMs,sortMs,selectionMs,destroyMs,...invariants}=sample;
    expect(invariants).toEqual({rows:count,first:count-1,last:0,retained:true,accessorReads:count,
-     selected:[-1,0,count-1],visibleSelected:2,mixed:true,remainingNodes:0});
+     order:true,renderedValues:true,selected:[-1,0,count-1],visibleSelected:[0,count-1],mixed:true,
+     checked:['number:'+String(count-1),'number:0'],headerMixed:true,remainingNodes:0});
    // Record timings without machine-dependent pass/fail thresholds.
    console.log('TABLE_SCALE '+JSON.stringify({count,mountMs,sortMs,selectionMs,destroyMs}));
  }
@@ -55,16 +61,21 @@ test('large context-menu tables update only the affected triggers and release th
   const invoke=row=>row.dispatchEvent(new KeyboardEvent('keydown',{key:'F10',shiftKey:true,bubbles:true,cancelable:true}));
   try{
    invoke(first);const initial=observer.takeRecords();
+   const menu=host.querySelector('[role=menu]');
+   const firstOpen=first.getAttribute('aria-expanded')==='true'&&first.getAttribute('aria-controls')===menu?.id&&menu.matches(':popover-open');
    invoke(second);const switched=observer.takeRecords();
+   const secondOpen=second.getAttribute('aria-expanded')==='true'&&second.getAttribute('aria-controls')===menu?.id&&menu.matches(':popover-open')&&first.getAttribute('aria-expanded')==='false'&&!first.hasAttribute('aria-controls');
    const changed=[...new Set(switched.map(record=>record.target))];
    const expanded=body.querySelectorAll('tr[aria-expanded=true]').length;
    binding.destroy();
    const clean=host.children.length===0&&!first.hasAttribute('aria-haspopup')&&!second.hasAttribute('aria-haspopup')&&!last.hasAttribute('aria-haspopup');
-   return {mountMs,calls,initial:initial.length,changed:changed.length,onlyTouched:changed.every(node=>node===first||node===second),expanded,clean};
+   const released=[first,second,last].every(row=>!row.hasAttribute('aria-expanded')&&!row.hasAttribute('aria-controls')&&!row.hasAttribute('aria-haspopup'));
+   return {mountMs,calls,initial:initial.length,firstOpen,secondOpen,changed:changed.length,onlyTouched:changed.every(node=>node===first||node===second),expanded,clean,released};
   }finally{observer.disconnect();binding.destroy();host.remove();}
  });
  console.log('TABLE_CONTEXT_SCALE '+JSON.stringify(result));
- expect(result).toMatchObject({calls:2,changed:2,onlyTouched:true,expanded:1,clean:true});
+ expect(result).toMatchObject({calls:2,firstOpen:true,secondOpen:true,changed:2,onlyTouched:true,expanded:1,clean:true,released:true});
+ expect(result.initial).toBeGreaterThan(0);
  expect(result.initial).toBeLessThanOrEqual(3);
 });
 
@@ -134,7 +145,10 @@ test('keyed row updates use only the necessary moves across mixed insertions, re
     const correctModel=JSON.stringify(state.orderedRows.map(row=>row.key))===JSON.stringify(keys);
     const expected=keys.filter(key=>key===1||key==='1');
     const selection=JSON.stringify(state.visibleSelectedRows.map(row=>row.id))===JSON.stringify(expected)&&
-     JSON.stringify(state.selectedKeys)===JSON.stringify(['hidden',1,'1']);
+     JSON.stringify(state.selectedKeys)===JSON.stringify(['hidden',1,'1'])&&
+     rendered.every((row,i)=>row.querySelector('input[data-table-select-row]').checked===(keys[i]===1||keys[i]==='1'))&&
+     host.querySelector('input[data-table-select-all]').indeterminate===(expected.length>0&&expected.length<keys.length)&&
+     host.querySelector('input[data-table-select-all]').checked===(keys.length>0&&expected.length===keys.length);
     totalMoves+=moves;minimumMoves+=minimum;
     if(!retained||!order||!correctModel||!selection||moves!==minimum)
      failures.push({round,retained,order,correctModel,selection,moves,minimum,oldKeys,keys});
