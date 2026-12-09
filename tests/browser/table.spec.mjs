@@ -230,3 +230,94 @@ for(const mode of ['document','open','closed']){
   }
  }
 }
+
+
+// Expected model, rendered rows, selection and emitted events are independent
+// of the implementation's transaction/reconciliation strategy.
+const originalTableState={keys:[1,2,3],sort:null,selected:['hidden',1],visible:[1],caption:'Initial',
+ dom:['number:1','number:2','number:3'],header:null};
+const replacementTableState={keys:[7,8],sort:null,selected:['hidden',7],visible:[7],caption:'Newer',
+ dom:['number:7','number:8'],header:null};
+const ascendingTableState={...originalTableState,keys:[2,3,1],sort:'ascending',header:'ascending',
+ dom:['number:2','number:3','number:1']};
+const descendingTableState={...originalTableState,keys:[1,3,2],sort:'descending',header:'descending',
+ dom:['number:1','number:3','number:2']};
+const outerTableState={keys:[4,5],sort:null,selected:[4],visible:[4],caption:'Outer',
+ dom:['number:4','number:5'],header:null};
+const destroyedTableState={...originalTableState,caption:null,dom:[]};
+const recoveredTableState={...originalTableState,selected:[],visible:[],caption:'Recovered'};
+const preparationCases=[
+ ['sort-replace',replacementTableState],
+ ['sort-other-sort',descendingTableState],
+ ['sort-same-sort',ascendingTableState],
+ ['sort-destroy',destroyedTableState],
+ ['sort-throw',originalTableState],
+ ['key-replace',replacementTableState],
+ ['key-selection',{...originalTableState,selected:['hidden',2],visible:[2]}],
+ ['key-destroy',destroyedTableState],
+ ['key-throw',originalTableState],
+ ['update-sort-replace',replacementTableState],
+ ['update-sort-throw',originalTableState],
+ ['sort-normal',ascendingTableState],
+ ['key-normal',outerTableState],
+];
+for(const [kind,expected] of preparationCases){
+ test('table preparation preserves authoritative state: '+kind,async({page})=>{
+  const errors=[];page.on('pageerror',error=>errors.push(error.message));
+  const result=await page.evaluate(kind=>{
+   const host=document.createElement('div'),keep=document.createElement('span');host.append(keep);document.body.append(host);
+   const original=[{id:1,value:30},{id:2,value:10},{id:3,value:20}];
+   const replacement=[{id:7,value:70},{id:8,value:10}],outer=[{id:4,value:40},{id:5,value:5}];
+   const ascending={key:'value',direction:'ascending'},descending={key:'value',direction:'descending'};
+   let binding,armed=false,action=()=>{},notifications=[],events=[];
+   const invoke=()=>{if(armed){armed=false;action();}};
+   const columns=[{key:'value',label:'Value',sortable:true,value:row=>row.value,
+    sortValue:row=>{if(kind.startsWith('sort')||kind.startsWith('update-sort'))invoke();return row.value;}}];
+   binding=window.api.mountTable(host,{caption:'Initial',rows:original,rowKey:row=>{if(kind.startsWith('key'))invoke();return row.id;},
+    columns,selectable:true,selectedKeys:['hidden',1],onSortChange:value=>events.push(value?.direction??null)});
+   const prior=binding.getSnapshot(),body=host.querySelector('tbody'),nodes=[...body.rows];
+   const read=()=>{const state=binding.getSnapshot();return {keys:state.orderedRows.map(x=>x.key),sort:state.sort?.direction??null,
+    selected:state.selectedKeys,visible:state.visibleSelectedRows.map(x=>x.id),caption:host.querySelector('caption')?.textContent??null,
+    dom:[...host.querySelectorAll('tbody tr[data-table-row-key]')].map(x=>x.dataset.tableRowKey),
+    header:host.querySelector('[aria-sort]')?.getAttribute('aria-sort')??null};};
+   const stop=binding.subscribe(()=>notifications.push(read()));
+   let error=null;
+   try{
+    const actions={
+     'sort-replace':()=>binding.update({rows:replacement,caption:'Newer',selectedKeys:['hidden',7]}),
+     'sort-other-sort':()=>binding.setSort(descending),
+     'sort-same-sort':()=>binding.setSort(ascending),
+     'sort-destroy':()=>binding.destroy(),
+     'sort-throw':()=>{throw Error('accessor failed');},
+     'key-replace':()=>binding.update({rows:replacement,caption:'Newer',selectedKeys:['hidden',7]}),
+     'key-selection':()=>binding.setSelectedKeys(['hidden',2]),
+     'key-destroy':()=>binding.destroy(),
+     'key-throw':()=>{throw Error('accessor failed');},
+     'update-sort-replace':()=>binding.update({rows:replacement,caption:'Newer',selectedKeys:['hidden',7]}),
+     'update-sort-throw':()=>{throw Error('accessor failed');},
+     'sort-normal':()=>{},
+     'key-normal':()=>{},
+    };
+    action=actions[kind];armed=true;
+    try{
+     if(kind.startsWith('key'))binding.update({rows:outer,caption:'Outer',selectedKeys:[4]});
+     else if(kind.startsWith('update-sort'))binding.update({rows:outer,sort:ascending,caption:'Outer'});
+     else if(kind==='sort-same-sort')host.querySelector('button[data-sort-key]').click();
+     else binding.setSort(ascending);
+    }catch(cause){error=cause.message;}
+    const state=read(),sameSnapshot=prior===binding.getSnapshot(),sameNodes=nodes.length===body.rows.length&&nodes.every((x,i)=>x===body.rows[i]);
+    const clean=host.children.length===1&&host.firstChild===keep;
+    const committed=[...notifications];
+    if(!kind.endsWith('destroy'))binding.update({rows:original,sort:null,caption:'Recovered',selectedKeys:[]});
+    const recovery=kind.endsWith('destroy')?null:read();
+    return {state,error,events,notifications:committed,sameSnapshot,sameNodes,clean,recovery};
+   }finally{stop();binding.destroy();host.remove();}
+  },kind);
+  const destroyed=kind.endsWith('destroy'),thrown=kind.endsWith('throw'),unchanged=destroyed||thrown;
+  expect(result).toMatchObject({state:expected,error:thrown?'accessor failed':null,events:[],
+   notifications:unchanged?[]:[expected],sameSnapshot:unchanged,clean:destroyed,
+   recovery:destroyed?null:recoveredTableState});
+  if(unchanged)expect(result.sameNodes).toBe(true);
+  expect(errors).toEqual([]);
+ });
+}

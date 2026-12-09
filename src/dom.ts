@@ -128,7 +128,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   const doc=host.ownerDocument,view=doc.defaultView;
   if(!view||!host.isConnected||mounted.has(host))throw new Error('Table requires a connected, unbound host');
   const scope=createCleanupScope();
-  let options={...initial},disposed=false;
+  let options={...initial},disposed=false,revision=0;
   columnKeys(options.columns);
   let entries=options.columns.length?createTableEntries(options.rows,options.rowKey):[];
   let sort=copySort(options.sort),selected=immutable([...new Set(options.selectedKeys??[])]);
@@ -388,16 +388,26 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     if(prior.sort===sort&&prior.selectedKeys===selected&&prior.orderedRows===ordered)return;
     store.setSnapshot(snapshot());
   }
-  function setSort(next:TableSort|null){
-    if(disposed)return;const value=copySort(next);
-    if(sortEquals(sort,value))return;
+  function applySort(next:TableSort|null):boolean{
+    if(disposed)return false;
+    const ticket=revision,value=copySort(next);
+    if(disposed||ticket!==revision||sortEquals(sort,value))return false;
     // Calculate order before changing model/DOM so failed accessors do not adopt a partial sort.
     const result=immutable(sortTableRows(entries,options.columns,value,options.sortMode,collator).map(entry=>Object.freeze(entry)));
+    // A user accessor can synchronously commit a newer model or destroy us.
+    if(disposed||ticket!==revision)return false;
+    revision++;
     sort=value;ordered=result;menu?.close(false);render();publish();
+    return !disposed&&sortEquals(sort,value);
   }
+  function setSort(next:TableSort|null){applySort(next);}
   function setSelectedKeys(next:readonly TableRowKey[]){
-    if(disposed)return;const keys=[...new Set(next)];if(same(selected,keys)){renderSelection();return;}
+    if(disposed)return;
+    const ticket=revision,keys=[...new Set(next)];
+    if(disposed||ticket!==revision)return;
+    if(same(selected,keys)){renderSelection();return;}
     const active=activeElement(),bulkFocused=active&&bulk.contains(active);
+    revision++;
     selected=immutable(keys);selection=tableSelection(entries,selected);renderSelection();
     if(bulkFocused&&bulk.hidden&&canRestoreFocus(region,active??undefined))focus({preventScroll:true});
     publish();
@@ -405,10 +415,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   function changeSort(key:string){
     if(!options.columns.some(column=>column.key===key&&column.sortable))return;
     const next=nextTableSort(sort,key);
-    if(!options.controlledSort){
-      setSort(next);
-      if(!sortEquals(sort,next))return;
-    }
+    if(!options.controlledSort&&!applySort(next))return;
     if(!disposed)options.onSortChange?.(next);
   }
   function chooseKeys(keys:readonly TableRowKey[]){
@@ -427,17 +434,21 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   }
   function update(next:Partial<NativeTableOptions<Row>>){
     if(disposed)return;
-    const previous=options,config={...options,...next};
+    const ticket=revision,previous=options,config={...options,...next};
     columnKeys(config.columns);
+    if(disposed||ticket!==revision)return;
     const rebuild=config.columns!==previous.columns||Boolean(config.selectable)!==Boolean(previous.selectable)||config.renderCell!==previous.renderCell;
     const dataChanged=Object.hasOwn(next,'rows')||config.rowKey!==previous.rowKey||config.columns!==previous.columns;
     const nextEntries=dataChanged?(config.columns.length?createTableEntries(config.rows,config.rowKey):[]):entries;
+    if(disposed||ticket!==revision)return;
     const proposed=Object.hasOwn(next,'sort')?copySort(next.sort):sort,nextSort=sortEquals(sort,proposed)?sort:proposed;
     const sortChanged=nextSort!==sort;
     const nextCollator=config.locale!==previous.locale?tableCollator(config.locale):collator;
     const nextOrdered=dataChanged||nextSort!==sort||nextCollator!==collator||config.sortMode!==previous.sortMode?
       immutable(sortTableRows(nextEntries,config.columns,nextSort,config.sortMode,nextCollator).map(entry=>Object.freeze(entry))):ordered;
     const proposedKeys=Object.hasOwn(next,'selectedKeys')?[...new Set(next.selectedKeys??[])]:selected;
+    if(disposed||ticket!==revision)return;
+    revision++;
     options=config;entries=nextEntries;sort=nextSort;collator=nextCollator;ordered=nextOrdered;
     if(!same(selected,proposedKeys))selected=immutable(proposedKeys);
     selection=tableSelection(entries,selected);
