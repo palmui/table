@@ -1,4 +1,4 @@
-import {test,expect} from '@playwright/test';
+import {test,expect} from './coverage-fixture.mjs';
 test.beforeEach(async({page})=>{await page.goto('/tests/browser/fixture.html');await expect(page.locator('body')).toHaveAttribute('data-ready','true');});
 test('native table uses stable local sorting and preserves row DOM and typed identity',async({page})=>{
  const table=page.getByRole('table',{name:'Records'}),first=table.locator('tbody tr[data-table-row-key="number:1"]');
