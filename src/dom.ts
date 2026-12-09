@@ -138,6 +138,42 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   if(!view||!host.isConnected||mounted.has(host))throw new Error('Table requires a connected, unbound host');
   const scope=createCleanupScope();
   let options={...initial},disposed=false,revision=0;
+  let committing=false,draining=false;
+  const deferred:Array<()=>void>=[],disposedCommit=Symbol('disposed table commit');
+  function assertCommitActive(){if(disposed)throw disposedCommit;}
+  function deferDuringCommit(action:()=>void):boolean{
+    if(!committing)return false;
+    deferred.push(action);return true;
+  }
+  // Synchronous DOM reactions must not reconcile against partially applied
+  // row/header/button maps. Run their model writes at the next commit boundary.
+  function commitDom(apply:()=>void):boolean{
+    const errors:unknown[]=[];
+    let completed=false;
+    committing=true;
+    try{apply();completed=!disposed;}
+    catch(error){if(error!==disposedCommit)errors.push(error);}
+    finally{committing=false;}
+    if(completed){
+      // Publish only coherent snapshots. When earlier DOM callbacks have
+      // queued writes, subscriber writes must not overtake them.
+      committing=deferred.length>0;
+      try{publish();}catch(error){errors.push(error);}
+      finally{committing=false;}
+    }
+    if(!draining){
+      draining=true;
+      try{
+        while(!disposed&&deferred.length){
+          const action=deferred.shift()!;
+          try{action();}catch(error){errors.push(error);}
+        }
+      }finally{draining=false;deferred.length=0;}
+    }
+    if(errors.length===1)throw errors[0];
+    if(errors.length)throw new AggregateError(errors,'Table commit failed');
+    return completed&&!disposed;
+  }
   columnKeys(options.columns);
   let entries=options.columns.length?createTableEntries(options.rows,options.rowKey):[];
   let sort=copySort(options.sort),selected=immutable([...new Set(options.selectedKeys??[])]);
@@ -150,9 +186,9 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   const el=<K extends keyof HTMLElementTagNameMap>(tag:K,cls='')=>{const node=doc.createElement(tag);node.className=cls;return node;};
   const text=(node:HTMLElement,value:string)=>{if(node.textContent!==value)node.textContent=value;};
   function content(target:HTMLElement,value:TableContent,fallback:string){
-    if(typeof value==='string'){text(target,value);return;}
-    if(value&&value.ownerDocument===doc&&!value.isConnected&&!value.contains(target)&&[1,3,11].includes(value.nodeType)){target.replaceChildren(value);return;}
-    text(target,fallback);
+    if(typeof value==='string'){text(target,value);assertCommitActive();return;}
+    if(value&&value.ownerDocument===doc&&!value.isConnected&&!value.contains(target)&&[1,3,11].includes(value.nodeType)){target.replaceChildren(value);assertCommitActive();return;}
+    text(target,fallback);assertCommitActive();
   }
   function svg(path:string,size=16,viewBox='0 0 24 24'){
     const node=doc.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -265,7 +301,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   function renderHeader(prepared:readonly TableContent[]|undefined){
     if(!prepared)return;
     previousColumns=options.columns;previousSelectable=Boolean(options.selectable);previousHeader=options.renderHeader;headers.clear();headerCheck=undefined;
-    head.replaceChildren();if(!options.columns.length)return;
+    head.replaceChildren();assertCommitActive();if(!options.columns.length)return;
     const row=el('tr');
     if(options.selectable){
       const cell=el('th','palm-ui-table__selection');cell.scope='col';
@@ -285,10 +321,10 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       }else cell.append(label);
       row.append(cell);headers.set(column.key,{cell,button,icon:glyph});
     }
-    head.append(row);
+    head.append(row);assertCommitActive();
   }
   function populate(row:RowView<Row>,prepared:readonly PreparedCell[]){
-    row.node.replaceChildren();row.check=undefined;
+    row.node.replaceChildren();assertCommitActive();row.check=undefined;
     if(options.selectable){
       const cell=el('td','palm-ui-table__selection');row.check=checkbox();row.check.input.dataset.tableSelectRow='';cell.append(row.check.node);row.node.append(cell);
     }
@@ -297,7 +333,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       const cell=el(column.rowHeader?'th':'td');if(column.rowHeader)cell.scope='row';if(column.align)cell.dataset.align=column.align;
       const {value,content:preparedContent}=prepared[index++]!;
       content(cell,preparedContent,value==null?'—':String(value));
-      row.node.append(cell);
+      row.node.append(cell);assertCommitActive();
     }
   }
   function stableRowIndices():number[]|undefined{
@@ -341,14 +377,15 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     const keep=new Set(ordered.map(entry=>entry.key));
     for(const [key,row] of rows){
       if(keep.has(key))continue;
-      row.detachMenu?.();rowByNode.delete(row.node);row.node.remove();rows.delete(key);
+      row.detachMenu?.();assertCommitActive();rowByNode.delete(row.node);row.node.remove();assertCommitActive();rows.delete(key);
     }
     if(!ordered.length){
       emptyCell.colSpan=options.columns.length?options.columns.length+(options.selectable?1:0):1;
       content(emptyLabel,prepared.empty,options.emptyText??'Нет данных');
       if(!emptyRow.isConnected)body.append(emptyRow);
+      assertCommitActive();
     }else{
-      emptyRow.remove();
+      emptyRow.remove();assertCommitActive();
       // Walk sibling links instead of repeatedly indexing a live HTMLCollection
       // whose cache may be invalidated by every insertion during sorting.
       const stable=stableRowIndices();
@@ -373,7 +410,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
           if(cursor!==row.node)body.insertBefore(row.node,cursor);
           cursor=row.node.nextElementSibling;
         }
-        bindMenu(row);
+        assertCommitActive();bindMenu(row);assertCommitActive();
       }
     }
   }
@@ -382,30 +419,30 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   }
   function renderBulk(prepared:PreparedPresentation){
     if(prepared.bulk){
-      previousActions=options.bulkActions;previousBulkRenderer=options.renderBulkAction;bulkButtons.clear();actions.replaceChildren();
+      previousActions=options.bulkActions;previousBulkRenderer=options.renderBulkAction;bulkButtons.clear();actions.replaceChildren();assertCommitActive();
       let index=0;
       for(const action of options.bulkActions??[]){
         const button=el('button','palm-ui-button palm-ui-button--sm palm-ui-button--'+(action.variant??'secondary'));button.type='button';
-        const label=el('span','palm-ui-button__content');content(label,prepared.bulk[index++],action.label);button.setAttribute('aria-label',action.label);button.append(label);actions.append(button);bulkButtons.set(button,action);
+        const label=el('span','palm-ui-button__content');content(label,prepared.bulk[index++],action.label);button.setAttribute('aria-label',action.label);button.append(label);actions.append(button);assertCommitActive();bulkButtons.set(button,action);
       }
     }
     const showClear=options.bulkActionsOptions?.showClear!==false;
-    bulk.hidden=!options.selectable||!selected.length||!(options.bulkActions?.length);
+    bulk.hidden=!options.selectable||!selected.length||!(options.bulkActions?.length);assertCommitActive();
     bulk.dataset.position=options.bulkActionsOptions?.position??'fixed';bulk.dataset.align=options.bulkActionsOptions?.align??'center';
     bulk.setAttribute('aria-label',options.bulkActionsLabel??'Действия с выбранными строками');
     if(options.bulkActionsPending)bulk.setAttribute('aria-busy','true');else bulk.removeAttribute('aria-busy');
     text(summary,prepared.count);
-    layout.toggleAttribute('data-clear',showClear);clear.hidden=!showClear;clear.disabled=Boolean(options.bulkActionsPending);
+    layout.toggleAttribute('data-clear',showClear);clear.hidden=!showClear;clear.disabled=Boolean(options.bulkActionsPending);assertCommitActive();
     clear.setAttribute('aria-label',options.clearSelectionLabel??'Снять выбор');
-    for(const [button,action] of bulkButtons)button.disabled=Boolean(action.disabled||options.bulkActionsPending);
+    for(const [button,action] of bulkButtons){button.disabled=Boolean(action.disabled||options.bulkActionsPending);assertCommitActive();}
   }
   function renderSelection(prepared:PreparedPresentation){
     const keys=new Set(selected),pending=Boolean(options.bulkActionsPending);
-    headerCheck?.sync(selection.allSelected,selection.indeterminate,pending||!entries.length,options.selectAllLabel??'Выбрать все видимые строки');
+    headerCheck?.sync(selection.allSelected,selection.indeterminate,pending||!entries.length,options.selectAllLabel??'Выбрать все видимые строки');assertCommitActive();
     for(const [key,row] of rows){
       const checked=keys.has(key);
       row.node.toggleAttribute('data-selected',Boolean(options.selectable&&checked));
-      row.check?.sync(checked,false,pending,prepared.labels?.get(key)??'Выбрать строку '+key);
+      row.check?.sync(checked,false,pending,prepared.labels?.get(key)??'Выбрать строку '+key);assertCommitActive();
     }
     for(const [key,header] of headers){
       const direction=sort?.key===key&&header.button?sort.direction:undefined;
@@ -450,44 +487,49 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     if(disposed||ticket!==revision)return false;
     const prepared=preparePresentation(options,result,selected,false);
     if(!prepared)return false;
-    revision++;
-    sort=value;ordered=result;menu?.close(false);render(prepared);publish();
-    return !disposed&&sortEquals(sort,value);
+    const completed=commitDom(()=>{
+      revision++;
+      sort=value;ordered=result;menu?.close(false);assertCommitActive();render(prepared);
+    });
+    return completed&&sortEquals(sort,value);
   }
-  function setSort(next:TableSort|null){applySort(next);}
+  function setSort(next:TableSort|null){if(disposed||deferDuringCommit(()=>setSort(next)))return;applySort(next);}
   function applySelection(next:readonly TableRowKey[]):boolean{
     if(disposed)return false;
     const ticket=revision,keys=[...new Set(next)];
     if(disposed||ticket!==revision)return false;
     const prepared=preparePresentation(options,ordered,keys,false,false);
     if(!prepared)return false;
-    if(same(selected,keys)){renderSelection(prepared);return !disposed&&same(selected,keys);}
-    const active=activeElement(),bulkFocused=active&&bulk.contains(active);
-    revision++;
-    selected=immutable(keys);selection=tableSelection(entries,selected);renderSelection(prepared);
-    if(bulkFocused&&bulk.hidden&&canRestoreFocus(region,active??undefined))focus({preventScroll:true});
-    publish();return !disposed&&same(selected,keys);
+    const completed=commitDom(()=>{
+      if(same(selected,keys)){renderSelection(prepared);return;}
+      const active=activeElement(),bulkFocused=active&&bulk.contains(active);
+      revision++;
+      selected=immutable(keys);selection=tableSelection(entries,selected);renderSelection(prepared);
+      if(bulkFocused&&bulk.hidden&&canRestoreFocus(region,active??undefined))focus({preventScroll:true});
+    });
+    return completed&&same(selected,keys);
   }
-  function setSelectedKeys(next:readonly TableRowKey[]){applySelection(next);}
+  function setSelectedKeys(next:readonly TableRowKey[]){if(disposed||deferDuringCommit(()=>setSelectedKeys(next)))return;applySelection(next);}
   function changeSort(key:string){
+    if(disposed||deferDuringCommit(()=>changeSort(key)))return;
     if(!options.columns.some(column=>column.key===key&&column.sortable))return;
     const next=nextTableSort(sort,key);
     if(!options.controlledSort&&!applySort(next))return;
     if(!disposed)options.onSortChange?.(next);
   }
   function chooseKeys(keys:readonly TableRowKey[]){
-    if(disposed||!options.selectable||options.bulkActionsPending)return;
+    if(disposed||deferDuringCommit(()=>chooseKeys(keys))||!options.selectable||options.bulkActionsPending)return;
     const next=immutable([...new Set(keys)]);
     if(!options.controlledSelection&&!applySelection(next))return;
     if(!disposed)options.onSelectionChange?.(next);
   }
   function clearSelection(){
-    if(disposed||options.bulkActionsPending||!options.selectable)return;
+    if(disposed||deferDuringCommit(clearSelection)||options.bulkActionsPending||!options.selectable)return;
     const before=activeElement();chooseKeys([]);
     if(!disposed&&!selected.length&&(before===clear||before&&bulk.contains(before))&&canRestoreFocus(region,before??undefined))focus({preventScroll:true});
   }
   function update(next:Partial<NativeTableOptions<Row>>){
-    if(disposed)return;
+    if(disposed||deferDuringCommit(()=>update(next)))return;
     const ticket=revision,previous=options,config={...options,...next};
     columnKeys(config.columns);
     if(disposed||ticket!==revision)return;
@@ -504,12 +546,14 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     if(disposed||ticket!==revision)return;
     const prepared=preparePresentation(config,nextOrdered,proposedKeys,rebuild);
     if(!prepared)return;
-    revision++;
-    options=config;entries=nextEntries;sort=nextSort;collator=nextCollator;ordered=nextOrdered;
-    if(!same(selected,proposedKeys))selected=immutable(proposedKeys);
-    selection=tableSelection(entries,selected);
-    if(dataChanged||rebuild||config.rowMenu!==previous.rowMenu||sortChanged)menu?.close(false);
-    ensureMenu();render(prepared);publish();
+    commitDom(()=>{
+      revision++;
+      options=config;entries=nextEntries;sort=nextSort;collator=nextCollator;ordered=nextOrdered;
+      if(!same(selected,proposedKeys))selected=immutable(proposedKeys);
+      selection=tableSelection(entries,selected);
+      if(dataChanged||rebuild||config.rowMenu!==previous.rowMenu||sortChanged)menu?.close(false);
+      assertCommitActive();ensureMenu();assertCommitActive();render(prepared);
+    });
   }
   try{
     mounted.add(host);scope.add(()=>mounted.delete(host));scope.add(store.destroy);
@@ -562,5 +606,5 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       if(action&&!action.disabled)options.onBulkAction?.(action,bulkContext());
     });
   }catch(error){scope.dispose();throw error;}
-  return {region,getSnapshot:store.getSnapshot,subscribe:store.subscribe,setSort,setSelectedKeys,clearSelection,update,focus,destroy(){if(disposed)return;disposed=true;scope.dispose();}};
+  return {region,getSnapshot:store.getSnapshot,subscribe:store.subscribe,setSort,setSelectedKeys,clearSelection,update,focus,destroy(){if(disposed)return;disposed=true;deferred.length=0;scope.dispose();}};
 }
