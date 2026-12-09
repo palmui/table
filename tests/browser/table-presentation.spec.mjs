@@ -89,20 +89,20 @@ for(const scenario of cases){
      else if(operation==='selection')binding.setSelectedKeys([2]);
      else binding.setSort({key:'value',direction:'ascending'});
     }catch(e){error=e.message;}
-    const after=read(),sameSnapshot=prior===binding.getSnapshot(),sameNodes=nodes.length===body.children.length&&nodes.every((x,i)=>x===body.children[i]),sameHeader=host.querySelector('thead tr')===header,sameButton=host.querySelector('.palm-ui-table-bulk-actions__controls button')===button;
+    const after=read(),sameSnapshot=prior===binding.getSnapshot(),sameBody=host.querySelector('tbody')===body,sameNodes=nodes.length===body.children.length&&nodes.every((x,i)=>x===body.children[i]),sameHeader=host.querySelector('thead tr')===header,sameButton=host.querySelector('.palm-ui-table-bulk-actions__controls button')===button;
     const clean=host.children.length===1&&host.firstChild===keep;
     const committed=notifications.slice();
     if(!dead)binding.update({...options,caption:'Recovered',selectedKeys:[],sort:null});
     const recovery=dead?null:read();
-    return {before,after,error,sameSnapshot,sameNodes,sameHeader,sameButton,clean,notifications:committed,recovery,callsAfterDestroy};
+    return {before,after,error,sameSnapshot,sameBody,sameNodes,sameHeader,sameButton,clean,notifications:committed,recovery,callsAfterDestroy};
    }finally{stop();binding.destroy();host.remove();}
   },scenario);
   expect(result.before).toEqual(initial);
   if(mode==='throw'){
-   expect(result).toMatchObject({after:initial,error:'presentation failed',sameSnapshot:true,sameNodes:true,sameHeader:true,sameButton:true,notifications:[],recovery:recovered});
+   expect(result).toMatchObject({after:initial,error:'presentation failed',sameSnapshot:true,sameBody:true,sameNodes:true,sameHeader:true,sameButton:true,notifications:[],recovery:recovered});
   }else if(mode==='destroy'){
    expect(result).toMatchObject({after:{state:initial.state,caption:null,headers:[],rows:[],empty:null,bulk:[],count:null,sort:null},
-    error:null,sameSnapshot:true,sameNodes:true,clean:true,notifications:[],recovery:null,callsAfterDestroy:0});
+    error:null,sameSnapshot:true,sameBody:false,sameNodes:true,clean:true,notifications:[],recovery:null,callsAfterDestroy:0});
   }else{
    const expected=mode==='replace'?newer:operation==='selection'?selected:operation==='sort'?sorted:kind==='empty'?empty:outer;
    expect(result).toMatchObject({after:expected,error:null,notifications:[expected],recovery:recovered});
