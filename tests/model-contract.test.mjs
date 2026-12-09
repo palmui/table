@@ -91,3 +91,28 @@ test('selection distinguishes numeric and textual keys and preserves both select
   assert.deepEqual(updateTableSelection(all.keys, [1, 2], false), [99, '1']);
   assert.deepEqual(tableSelection([], all.keys), { keys: all.keys, visible: [], count: 4, allSelected: false, indeterminate: false });
 });
+
+test('selection updates are non-mutating and no-op edits retain every existing key', () => {
+  const selected = new Set([99, '1', 1]);
+  const additions = new Set([1, 2]);
+  assert.deepEqual(updateTableSelection(selected, additions, true), [99, '1', 1, 2]);
+  assert.deepEqual([...selected], [99, '1', 1]);
+  assert.deepEqual([...additions], [1, 2]);
+  assert.deepEqual(updateTableSelection(selected, [1], false), [99, '1']);
+  assert.deepEqual([...selected], [99, '1', 1]);
+  for (const checked of [false, true]) {
+    assert.deepEqual(updateTableSelection(selected, [], checked), [99, '1', 1]);
+  }
+  assert.deepEqual(updateTableSelection(selected, [123, 'missing'], false), [99, '1', 1]);
+  assert.deepEqual([...selected], [99, '1', 1]);
+});
+
+test('default sorting is local and uses Russian collation when locale is omitted', () => {
+  const entries = createTableEntries(['A', 'Я', 'А'].map((value, id) => ({ id, value })), row => row.id);
+  const columns = [{ key: 'value', label: 'Value', sortable: true, value: row => row.value }];
+  const sort = { key: 'value', direction: 'ascending' };
+  assert.ok(tableCollator().compare('Я', 'A') < 0);
+  assert.deepEqual(sortTableRows(entries, columns, sort).map(entry => entry.key), [2, 1, 0]);
+  assert.deepEqual(sortTableRows(entries, columns, { ...sort, direction: 'descending' }).map(entry => entry.key), [0, 1, 2]);
+  assert.deepEqual(entries.map(entry => entry.key), [0, 1, 2]);
+});
