@@ -1,4 +1,4 @@
-import { createCleanupScope, createStore, type ReadableStore, type Cleanup } from '@palmui/core';
+import { activeElementInTree, canRestoreFocus, createCleanupScope, createStore, type ReadableStore, type Cleanup } from '@palmui/core';
 import { mountDropdownMenu, type MenuBinding, type MenuGroup, type MenuItem } from '@palmui/popover';
 import { createTableEntries, tableRowIdentity, tableCollator, sortTableRows, nextTableSort, updateTableSelection, tableSelection } from './model.js';
 import type { TableBulkActionsOptions, TableColumn, TableRowEntry, TableRowKey, TableSort, TableValue } from './types.js';
@@ -198,7 +198,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     node.addEventListener(type,listener);scope.add(()=>node.removeEventListener(type,listener));
   }
   function focus(options?:FocusOptions){if(!disposed)region.focus(options);}
-  function activeElement(){return (region.getRootNode() as Document|ShadowRoot).activeElement;}
+  function activeElement(){return activeElementInTree(region);}
   function ensureMenu(){
     if(!options.rowMenu){menu?.destroy();menu=undefined;for(const row of rows.values())row.detachMenu=undefined;return;}
     if(menu){menu.update({label:options.rowMenuLabel});return;}
@@ -371,9 +371,10 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     caption.classList.toggle('palm-ui-table__caption--hidden',Boolean(options.hideCaption));
     region.toggleAttribute('data-striped',Boolean(options.striped));region.toggleAttribute('data-grid-lines',Boolean(options.gridLines));
     renderHeader();renderRows(structure);renderSelection();
-    if(owned&&active instanceof view!.HTMLElement){
+    if(!disposed&&owned&&active instanceof view!.HTMLElement){
       const after=activeElement();
-      const lost=!after||after===doc.body||after===doc.documentElement;
+      // The current tree may be empty because focus moved to an enclosing tree.
+      const lost=canRestoreFocus(region);
       if((!active.isConnected||bulk.hidden&&bulk.contains(active)||active.matches(':disabled,[hidden]'))&&(lost||after===active)){
         const candidate=prior?rows.get(prior.entry.key)?.check?.input:headerKey?headers.get(headerKey)?.button:undefined;
         (candidate&&!candidate.disabled?candidate:region).focus({preventScroll:true});
@@ -398,7 +399,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     if(disposed)return;const keys=[...new Set(next)];if(same(selected,keys)){renderSelection();return;}
     const active=activeElement(),bulkFocused=active&&bulk.contains(active);
     selected=immutable(keys);selection=tableSelection(entries,selected);renderSelection();
-    if(bulkFocused&&bulk.hidden)focus({preventScroll:true});
+    if(bulkFocused&&bulk.hidden&&canRestoreFocus(region,active??undefined))focus({preventScroll:true});
     publish();
   }
   function changeSort(key:string){
@@ -422,7 +423,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
   function clearSelection(){
     if(disposed||options.bulkActionsPending||!options.selectable)return;
     const before=activeElement();chooseKeys([]);
-    if(!disposed&&!selected.length&&(before===clear||before&&bulk.contains(before)))focus({preventScroll:true});
+    if(!disposed&&!selected.length&&(before===clear||before&&bulk.contains(before))&&canRestoreFocus(region,before??undefined))focus({preventScroll:true});
   }
   function update(next:Partial<NativeTableOptions<Row>>){
     if(disposed)return;

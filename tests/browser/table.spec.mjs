@@ -181,3 +181,52 @@ for (const mode of ['open','closed']) {
   expect(result).toEqual({before:true,sorted:true,opened:true,restored:true,removed:true,untouched:true});
  });
 }
+
+
+for(const mode of ['document','open','closed']){
+ for(const action of ['remove','clear','controlledClear']){
+  for(const handoff of ['outer','sibling','none']){
+   test('table focus recovery respects '+handoff+' focus after '+action+' in '+mode,async({page})=>{
+    const errors=[];page.on('pageerror',error=>errors.push(error.message));
+    const result=await page.evaluate(({mode,action,handoff})=>{
+     const outside=document.createElement('button');outside.textContent='Outside';document.body.append(outside);
+     const outer=document.createElement('div');document.body.append(outer);
+     let root=outer;
+     if(mode!=='document'){
+      const inner=document.createElement('div');outer.attachShadow({mode:'closed'}).append(inner);
+      root=inner.attachShadow({mode});
+      for(const style of document.head.querySelectorAll('style'))root.append(style.cloneNode(true));
+     }
+     const host=document.createElement('div'),sibling=document.createElement('button');
+     sibling.textContent='Sibling';root.append(host,sibling);
+     const target=handoff==='outer'?outside:handoff==='sibling'?sibling:null;
+     const rows=[{id:1,value:'one'},{id:2,value:'two'}],events=[];
+     const binding=window.api.mountTable(host,{caption:'Focus contract',rows,rowKey:row=>row.id,
+      columns:[{key:'value',label:'Value',sortable:true,value:row=>row.value}],
+      selectable:true,selectedKeys:[1],controlledSelection:action==='controlledClear',
+      bulkActions:[{id:'inspect',label:'Inspect'}],
+      renderCell:({row,document})=>{const el=document.createElement('input');el.value=row.value;return el;},
+      onSelectionChange:keys=>{
+       events.push([...keys]);
+       if(action==='controlledClear')binding.setSelectedKeys(keys);
+       target?.focus();
+      }});
+     try{
+      const isFocused=el=>el.getRootNode().activeElement===el;
+      const current=action==='remove'?host.querySelector('tbody tr[data-table-row-key="number:1"] td:last-child input'):host.querySelector('.palm-ui-table-bulk-actions__clear');
+      current.focus();const before=isFocused(current);
+      let blur=0;
+      if(action==='remove')current.addEventListener('blur',()=>{blur++;target?.focus();});
+      if(action==='remove')binding.update({rows:[rows[1]]});
+      else binding.clearSelection();
+      const state=binding.getSnapshot();
+      return {before,focused:isFocused(target??binding.region),blur,events,keys:state.selectedKeys,order:state.orderedRows.map(entry=>entry.key)};
+     }finally{binding.destroy();outer.remove();outside.remove();}
+    },{mode,action,handoff});
+    expect(result).toEqual({before:true,focused:true,blur:action==='remove'?1:0,
+     events:action==='remove'?[]:[[]],keys:action==='remove'?[1]:[],order:action==='remove'?[2]:[1,2]});
+    expect(errors).toEqual([]);
+   });
+  }
+ }
+}
