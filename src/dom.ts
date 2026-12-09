@@ -247,6 +247,43 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       row.node.append(cell);
     }
   }
+  function stableRowIndices():number[]|undefined{
+    // Insertions and removals alone do not reorder the retained rows.
+    let cursor=body.firstElementChild;
+    let reordered=false;
+    for(const entry of ordered){
+      const row=rows.get(entry.key);
+      if(!row)continue;
+      if(row.node!==cursor){reordered=true;break;}
+      cursor=row.node.nextElementSibling;
+    }
+    if(!reordered)return undefined;
+    const positions=new Map<TableRowKey,number>();
+    let position=0;
+    for(let node=body.firstElementChild;node;node=node.nextElementSibling){
+      const row=rowByNode.get(node as HTMLTableRowElement);
+      if(row)positions.set(row.entry.key,position++);
+    }
+    const previous=ordered.map(entry=>positions.get(entry.key)??-1);
+    // Keep a longest increasing subsequence of existing row positions.
+    // Finding it is O(n log n); new rows are not part of that sequence.
+    const tails:number[]=[],parents=new Int32Array(previous.length);
+    for(let index=0;index<previous.length;index++){
+      const value=previous[index]!;
+      if(value<0)continue;
+      let low=0,high=tails.length;
+      while(low<high){
+        const middle=Math.floor((low+high)/2);
+        if(previous[tails[middle]!]!<value)low=middle+1;
+        else high=middle;
+      }
+      parents[index]=low===0?-1:tails[low-1]!;
+      tails[low]=index;
+    }
+    const stable:number[]=[];
+    for(let index=tails.at(-1)??-1;index>=0;index=parents[index]!)stable.push(index);
+    return stable.reverse();
+  }
   function renderRows(rebuild=false){
     const keep=new Set(ordered.map(entry=>entry.key));
     for(const [key,row] of rows){
@@ -261,8 +298,10 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       emptyRow.remove();
       // Walk sibling links instead of repeatedly indexing a live HTMLCollection
       // whose cache may be invalidated by every insertion during sorting.
-      let cursor:Element|null=body.firstElementChild;
-      for(const entry of ordered){
+      const stable=stableRowIndices();
+      let cursor:Element|null=body.firstElementChild,stableIndex=0;
+      for(let index=0;index<ordered.length;index++){
+        const entry=ordered[index]!;
         let row=rows.get(entry.key);
         if(!row){
           const node=el('tr');node.dataset.tableRowKey=tableRowIdentity(entry.key);
@@ -272,8 +311,17 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
           const changed=row.entry.row!==entry.row;row.entry=entry;
           if(changed||rebuild)populate(row);
         }
-        if(cursor!==row.node)body.insertBefore(row.node,cursor);
-        cursor=row.node.nextElementSibling;
+        if(stable){
+          const nextStable=stable[stableIndex];
+          if(index===nextStable)stableIndex++;
+          else{
+            const anchor=nextStable===undefined?null:rows.get(ordered[nextStable]!.key)!.node;
+            if(row.node.parentNode!==body||row.node.nextElementSibling!==anchor)body.insertBefore(row.node,anchor);
+          }
+        }else{
+          if(cursor!==row.node)body.insertBefore(row.node,cursor);
+          cursor=row.node.nextElementSibling;
+        }
         bindMenu(row);
       }
     }

@@ -67,3 +67,84 @@ test('large context-menu tables update only the affected triggers and release th
  expect(result).toMatchObject({calls:2,changed:2,onlyTouched:true,expanded:1,clean:true});
  expect(result.initial).toBeLessThanOrEqual(3);
 });
+
+
+test('moving the first row to the end does not disturb an unchanged focused input',async({page})=>{
+ await page.goto('/tests/browser/fixture.html');
+ await expect(page.locator('body')).toHaveAttribute('data-ready','true');
+ const result=await page.evaluate(()=>{
+  const host=document.createElement('div');document.body.append(host);
+  const rows=Array.from({length:3000},(_,id)=>({id,value:id}));
+  const binding=window.api.mountTable(host,{caption:'Reorder test',rows,rowKey:row=>row.id,
+   columns:[{key:'value',label:'Value',value:row=>row.value}],selectable:true,selectedKeys:['hidden',2],
+   renderCell:({row,document})=>{const input=document.createElement('input');input.value=String(row.value);return input;}});
+  const body=host.querySelector('tbody'),originals=[...body.rows],target=originals[2].querySelector('td:last-child input');
+  let blur=0,focus=0;target.focus();target.setSelectionRange(0,1);
+  target.addEventListener('blur',()=>blur++);target.addEventListener('focus',()=>focus++);
+  const observer=new MutationObserver(()=>{});observer.observe(body,{childList:true});
+  try{
+   const next=[...rows.slice(1),rows[0]];
+   binding.update({rows:next});
+   const records=observer.takeRecords(),removed=records.flatMap(r=>[...r.removedNodes]),added=records.flatMap(r=>[...r.addedNodes]);
+   return {removed:removed.length,added:added.length,onlyMoved:removed[0]===originals[0]&&added[0]===originals[0],
+    ordered:[...body.rows].every((row,i)=>row===originals[next[i].id])&&body.rows.length===rows.length,
+    snapshot:binding.getSnapshot().orderedRows.every((row,i)=>row.key===next[i].id),
+    focused:document.activeElement===target,selection:[target.selectionStart,target.selectionEnd],blur,focus,
+    selected:binding.getSnapshot().selectedKeys,visibleSelected:binding.getSnapshot().visibleSelectedRows.map(row=>row.id)};
+  }finally{observer.disconnect();binding.destroy();host.remove();}
+ });
+ expect(result).toEqual({removed:1,added:1,onlyMoved:true,ordered:true,snapshot:true,focused:true,selection:[0,1],
+  blur:0,focus:0,selected:['hidden',2],visibleSelected:[2]});
+});
+
+test('keyed row updates use only the necessary moves across mixed insertions, removals and permutations',async({page})=>{
+ await page.goto('/tests/browser/fixture.html');
+ await expect(page.locator('body')).toHaveAttribute('data-ready','true');
+ const result=await page.evaluate(()=>{
+  const host=document.createElement('div');document.body.append(host);
+  let seed=0x5aa5a55a;const random=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n;};
+  const pool=[...Array.from({length:24},(_,id)=>({id,value:id})),{id:'1',value:'text one'},{id:'',value:'empty'}];
+  const shuffle=items=>{const values=[...items];for(let i=values.length-1;i>0;i--){const j=random(i+1);[values[i],values[j]]=[values[j],values[i]];}return values;};
+  let current=pool.slice(0,12);
+  const binding=window.api.mountTable(host,{caption:'Reconcile test',rows:current,rowKey:row=>row.id,
+   columns:[{key:'value',label:'Value',value:row=>row.value}],selectable:true,selectedKeys:['hidden',1,'1']});
+  const body=host.querySelector('tbody'),observer=new MutationObserver(()=>{});observer.observe(body,{childList:true});
+  const identity=key=>typeof key+':'+String(key);
+  // Independent quadratic LCS reference over typed keys, not the production LIS.
+  function common(a,b){
+   const lengths=Array.from({length:a.length+1},()=>Array(b.length+1).fill(0));
+   for(let i=1;i<=a.length;i++)for(let j=1;j<=b.length;j++)
+    lengths[i][j]=a[i-1]===b[j-1]?lengths[i-1][j-1]+1:Math.max(lengths[i-1][j],lengths[i][j-1]);
+   return lengths[a.length][b.length];
+  }
+  const failures=[];let totalMoves=0,minimumMoves=0;
+  try{
+   for(let round=0;round<1000;round++){
+    const next=round%4===0?shuffle(current):shuffle(pool).slice(0,random(pool.length+1));
+    const oldKeys=current.map(row=>row.id),keys=next.map(row=>row.id);
+    const prior=new Map([...body.querySelectorAll('tr[data-table-row-key]')].map(row=>[row.dataset.tableRowKey,row]));
+    const minimum=keys.filter(key=>oldKeys.includes(key)).length-common(oldKeys,keys);
+    observer.takeRecords();binding.update({rows:next});
+    const records=observer.takeRecords(),removed=new Set(records.flatMap(r=>[...r.removedNodes]));
+    const moves=records.flatMap(r=>[...r.addedNodes]).filter(node=>removed.has(node)&&node.hasAttribute('data-table-row-key')).length;
+    const rendered=[...body.querySelectorAll('tr[data-table-row-key]')];
+    const state=binding.getSnapshot();
+    const retained=rendered.every(row=>!prior.has(row.dataset.tableRowKey)||prior.get(row.dataset.tableRowKey)===row);
+    const order=JSON.stringify(rendered.map(row=>row.dataset.tableRowKey))===JSON.stringify(keys.map(identity));
+    const correctModel=JSON.stringify(state.orderedRows.map(row=>row.key))===JSON.stringify(keys);
+    const expected=keys.filter(key=>key===1||key==='1');
+    const selection=JSON.stringify(state.visibleSelectedRows.map(row=>row.id))===JSON.stringify(expected)&&
+     JSON.stringify(state.selectedKeys)===JSON.stringify(['hidden',1,'1']);
+    totalMoves+=moves;minimumMoves+=minimum;
+    if(!retained||!order||!correctModel||!selection||moves!==minimum)
+     failures.push({round,retained,order,correctModel,selection,moves,minimum,oldKeys,keys});
+    current=next;
+   }
+   binding.destroy();
+   return {totalMoves,minimumMoves,failures,clean:host.children.length===0};
+  }finally{observer.disconnect();binding.destroy();host.remove();}
+ });
+ expect(result.failures).toEqual([]);
+ expect(result.totalMoves).toBe(result.minimumMoves);
+ expect(result.clean).toBe(true);
+});
