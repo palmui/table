@@ -523,15 +523,33 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     if(!options.controlledSort&&!applySort(next))return;
     if(!disposed)options.onSortChange?.(next);
   }
-  function chooseKeys(keys:readonly TableRowKey[]){
-    if(disposed||deferDuringCommit(()=>chooseKeys(keys))||!options.selectable||options.bulkActionsPending)return;
+  function chooseKeys(resolve:()=>readonly TableRowKey[]|undefined){
+    if(disposed||deferDuringCommit(()=>chooseKeys(resolve))||!options.selectable||options.bulkActionsPending)return;
+    // Resolve a user intent against the last committed selection, not the
+    // selection observed while the DOM commit was still in progress.
+    const keys=resolve();
+    if(!keys)return;
     const next=immutable([...new Set(keys)]);
     if(!options.controlledSelection&&!applySelection(next))return;
     if(!disposed)options.onSelectionChange?.(next);
   }
+  function chooseRow(row:RowView<Row>,checked?:boolean){
+    chooseKeys(()=>{
+      const key=row.entry.key;
+      if(rows.get(key)!==row||checked===undefined&&options.modifierRowSelection===false)return;
+      return updateTableSelection(selected,[key],checked??!selected.includes(key));
+    });
+  }
+  function choosePage(keys:readonly TableRowKey[],checked:boolean){
+    chooseKeys(()=>{
+      // The gesture targets its original page, never newly arrived rows.
+      const retained=keys.filter(key=>rows.has(key));
+      if(retained.length)return updateTableSelection(selected,retained,checked);
+    });
+  }
   function clearSelection(){
     if(disposed||deferDuringCommit(clearSelection)||options.bulkActionsPending||!options.selectable)return;
-    const before=activeElement();chooseKeys([]);
+    const before=activeElement();chooseKeys(()=>[]);
     if(!disposed&&!selected.length&&(before===clear||before&&bulk.contains(before))&&canRestoreFocus(region,before??undefined))focus({preventScroll:true});
   }
   function update(next:Partial<NativeTableOptions<Row>>){
@@ -579,7 +597,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       if(!row||!body.contains(row.node))return;
       const control=target.closest(controlSelector);
       if(control&&control!==row.node&&row.node.contains(control))return;
-      event.preventDefault();chooseKeys(updateTableSelection(selected,[row.entry.key],!selected.includes(row.entry.key)));
+      event.preventDefault();chooseRow(row);
     });
     on(region,'change',event=>{
       const input=event.target;if(!(input instanceof view!.HTMLInputElement))return;
@@ -588,7 +606,8 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       const row=tr?rowByNode.get(tr):undefined;
       if(!isHeader&&(!row||input!==row.check?.input))return;
       try{
-        chooseKeys(updateTableSelection(selected,isHeader?entries.map(entry=>entry.key):[row!.entry.key],input.checked));
+        if(isHeader)choosePage(entries.map(entry=>entry.key),input.checked);
+        else chooseRow(row!,input.checked);
       }finally{
         // Native checkbox activation changes live properties even when the
         // controlled proposal is rejected. Reconcile only the actual input.

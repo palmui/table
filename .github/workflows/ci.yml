@@ -47,8 +47,8 @@ jobs:
         run: npm run test:coverage
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:browser
-      - name: Verify header focus and row key adoption in WebKit
-        run: npx playwright test --browser=webkit --workers=1 tests/browser/table-header-focus.spec.mjs tests/browser/table-columnless-keys.spec.mjs
+      - name: Verify header focus, row key adoption and selection intents in WebKit
+        run: npx playwright test --browser=webkit --workers=1 tests/browser/table-header-focus.spec.mjs tests/browser/table-columnless-keys.spec.mjs tests/browser/table-selection-intents.spec.mjs
       - name: Measure browser execution coverage (non-benchmark suite)
         run: npm run test:browser:coverage
       - name: Upload browser coverage
