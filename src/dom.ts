@@ -217,6 +217,9 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     outline.setAttribute('class','palm-ui-checkbox__mark');mixed.setAttribute('class','palm-ui-checkbox__mark palm-ui-checkbox__mixed');
     box.append(input,outline,mixed);node.append(box);
     return {node,input,sync(checked,indeterminate,disabled,label){
+      // Table selection is model-owned, not an independent form value. Keep
+      // the native reset baseline aligned with the last committed selection.
+      if(input.defaultChecked!==checked)input.defaultChecked=checked;
       // Compare live properties so rejected native edits are still reconciled.
       if(input.checked!==checked)input.checked=checked;
       if(input.indeterminate!==indeterminate)input.indeterminate=indeterminate;
