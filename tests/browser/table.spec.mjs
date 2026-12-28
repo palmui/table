@@ -20,7 +20,10 @@ test('native table uses stable local sorting and preserves row DOM and typed ide
   await sort.click();await check([4,'1',1,3],'ascending');
   await expect(table.locator('tbody img')).toHaveCount(0);
   await sort.click();await check([1,'1',4,3],'descending');
-  await sort.click();await check([1,'1',3,4],null);await expect(sort).toBeFocused();
+  // Keyboard activation starts with actual focus on every engine; a native
+  // pointer click does not necessarily give focus to a button in WebKit.
+  await sort.focus();await expect(sort).toBeFocused();
+  await page.keyboard.press('Space');await check([1,'1',3,4],null);await expect(sort).toBeFocused();
   await page.evaluate(()=>window.api.binding.update({sortMode:'manual'}));await sort.click();
   await check([1,'1',3,4],'ascending');
   expect(await page.evaluate(()=>window.api.events)).toEqual([
@@ -37,7 +40,8 @@ test('selection preserves hidden keys, mixed checkbox state, ignores interactive
  await all.check();await expect(all).toBeChecked();
  expect(await page.evaluate(()=>window.api.binding.getSnapshot().selectedKeys)).toEqual([99,1,'1',3,4]);
  await all.uncheck();expect(await page.evaluate(()=>window.api.binding.getSnapshot().selectedKeys)).toEqual([99]);
- await page.getByRole('button',{name:'Hide',exact:true}).click();
+ const bulk=page.getByRole('button',{name:'Hide',exact:true});
+ await bulk.focus();await expect(bulk).toBeFocused();await page.keyboard.press('Space');
  expect(await page.evaluate(()=>window.api.events.at(-2))).toEqual(['bulk','hide',[99]]);
  await expect(page.getByRole('region',{name:'Действия с выбранными строками'})).toHaveCount(0);
  await expect(page.getByRole('region',{name:'Records'})).toBeFocused();
@@ -107,12 +111,13 @@ test('native table sort indicators retain their SVG identity and match shared ou
   const original=await icon.elementHandle();
   try{
    expect(await paths()).toEqual(["M3 9l4 -4l4 4m-4 -4v14","M21 15l-4 4l-4 -4m4 4v-14"]);
+   await sort.focus();await expect(sort).toBeFocused();
    for(const expected of [
     ["M12 5l0 14","M18 11l-6 -6","M6 11l6 -6"],
     ["M12 5l0 14","M18 13l-6 6","M6 13l6 6"],
     ["M3 9l4 -4l4 4m-4 -4v14","M21 15l-4 4l-4 -4m4 4v-14"],
    ]){
-    await sort.click();expect(await paths()).toEqual(expected);
+    await page.keyboard.press('Space');expect(await paths()).toEqual(expected);
     expect(await icon.evaluate((node,initial)=>node===initial,original)).toBe(true);
     await expect(sort).toBeFocused();
    }
@@ -243,11 +248,21 @@ for(const mode of ['document','open','closed']){
      sibling.textContent='Sibling';root.append(host,sibling);
      const target=handoff==='outer'?outside:handoff==='sibling'?sibling:null;
      const rows=[{id:1,value:'one'},{id:2,value:'two'}],events=[];
+     let focusedCell,disconnects=0,removedAtReaction=false;
+     // Handoff is a consumer reaction to removal, not a promise that a browser
+     // will emit blur on an input whose entire subtree is being detached.
+     if(action==='remove'&&target)customElements.define('x-table-focus-handoff',class extends HTMLElement{
+      disconnectedCallback(){if(this===focusedCell){disconnects++;removedAtReaction=!this.isConnected;target.focus();}}
+     });
      const binding=window.api.mountTable(host,{caption:'Focus contract',rows,rowKey:row=>row.id,
       columns:[{key:'value',label:'Value',sortable:true,value:row=>row.value}],
       selectable:true,selectedKeys:[1],controlledSelection:action==='controlledClear',
       bulkActions:[{id:'inspect',label:'Inspect'}],
-      renderCell:({row,document})=>{const el=document.createElement('input');el.value=row.value;return el;},
+      renderCell:({row,document})=>{
+       const el=document.createElement('input');el.value=row.value;
+       if(action!=='remove'||!target)return el;
+       const wrapper=document.createElement('x-table-focus-handoff');wrapper.append(el);return wrapper;
+      },
       onSelectionChange:keys=>{
        events.push([...keys]);
        if(action==='controlledClear')binding.setSelectedKeys(keys);
@@ -256,17 +271,22 @@ for(const mode of ['document','open','closed']){
      try{
       const isFocused=el=>el.getRootNode().activeElement===el;
       const current=action==='remove'?host.querySelector('tbody tr[data-table-row-key="number:1"] td:last-child input'):host.querySelector('.palm-ui-table-bulk-actions__clear');
+      if(action==='remove'&&target)focusedCell=current.parentElement;
       current.focus();const before=isFocused(current);
-      let blur=0;
-      if(action==='remove')current.addEventListener('blur',()=>{blur++;target?.focus();});
       if(action==='remove')binding.update({rows:[rows[1]]});
       else binding.clearSelection();
       const state=binding.getSnapshot();
-      return {before,focused:isFocused(target??binding.region),blur,events,keys:state.selectedKeys,order:state.orderedRows.map(entry=>entry.key)};
+      return {before,focused:isFocused(target??binding.region),disconnects,removedAtReaction,
+       retired:action==='remove'?!current.isConnected:null,events,keys:state.selectedKeys,order:state.orderedRows.map(entry=>entry.key),
+       dom:[...host.querySelectorAll('tbody tr[data-table-row-key]')].map(entry=>entry.dataset.tableRowKey)};
      }finally{binding.destroy();outer.remove();outside.remove();}
     },{mode,action,handoff});
-    expect(result).toEqual({before:true,focused:true,blur:action==='remove'?1:0,
-     events:action==='remove'?[]:[[]],keys:action==='remove'?[1]:[],order:action==='remove'?[2]:[1,2]});
+    // The no-handoff removal case intentionally has no lifecycle hook: it
+    // independently proves the native region fallback.
+    const removing=action==='remove',reacting=removing&&handoff!=='none';
+    expect(result).toEqual({before:true,focused:true,disconnects:reacting?1:0,removedAtReaction:reacting,
+     retired:removing?true:null,events:removing?[]:[[]],keys:removing?[1]:[],order:removing?[2]:[1,2],
+     dom:removing?['number:2']:['number:1','number:2']});
     expect(errors).toEqual([]);
    });
   }
