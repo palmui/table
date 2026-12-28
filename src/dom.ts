@@ -460,6 +460,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     const active=activeElement(),oldRow=active instanceof view!.Element?active.closest<HTMLTableRowElement>('tr'):null;
     const prior=oldRow?rowByNode.get(oldRow):undefined;
     const headerKey=active instanceof view!.HTMLElement?active.dataset.sortKey:undefined;
+    const selectionHeaderFocused=Boolean(headerCheck&&active===headerCheck.input);
     const owned=Boolean(active&&(region.contains(active)||bulk.contains(active)));
     region.setAttribute('aria-label',options.caption);text(captionText,options.caption);
     caption.classList.toggle('palm-ui-table__caption--hidden',Boolean(options.hideCaption));
@@ -470,7 +471,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       // The current tree may be empty because focus moved to an enclosing tree.
       const lost=canRestoreFocus(region);
       if((!active.isConnected||bulk.hidden&&bulk.contains(active)||active.matches(':disabled,[hidden]'))&&(lost||after===active)){
-        const candidate=prior?rows.get(prior.entry.key)?.check?.input:headerKey?headers.get(headerKey)?.button:undefined;
+        const candidate=prior?rows.get(prior.entry.key)?.check?.input:selectionHeaderFocused?headerCheck?.input:headerKey?headers.get(headerKey)?.button:undefined;
         (candidate&&!candidate.disabled?candidate:region).focus({preventScroll:true});
       }else if(active.isConnected&&lost&&!active.matches(':disabled')&&!bulk.hidden&&bulk.contains(active))active.focus({preventScroll:true});
       else if(active.isConnected&&lost&&region.contains(active)&&!active.matches(':disabled'))active.focus({preventScroll:true});

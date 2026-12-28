@@ -45,8 +45,10 @@ jobs:
           npm install --ignore-scripts --no-save "$RUNNER_TEMP/palmui-core-0.1.0.tgz" "$RUNNER_TEMP/palmui-tokens-0.1.0.tgz" "$RUNNER_TEMP/palmui-styles-0.1.0.tgz" "$RUNNER_TEMP/palmui-popover-0.1.0.tgz"
       - name: Run unit tests and report compiled module coverage
         run: npm run test:coverage
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:browser
+      - name: Verify header focus and row key adoption in WebKit
+        run: npx playwright test --browser=webkit --workers=1 tests/browser/table-header-focus.spec.mjs tests/browser/table-columnless-keys.spec.mjs
       - name: Measure browser execution coverage (non-benchmark suite)
         run: npm run test:browser:coverage
       - name: Upload browser coverage
