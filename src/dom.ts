@@ -215,7 +215,8 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     const outline=svg('M5,10.75 L8.5,14.25 L19.4,2.3 C18.8333333,1.43333333 18.0333333,1 17,1 L4,1 C2.35,1 1,2.35 1,4 L1,17 C1,18.65 2.35,20 4,20 L17,20 C18.65,20 20,18.65 20,17 L20,7.99769186',21,'0 0 21 21').node;
     const mixed=svg('M6 10.5h9',21,'0 0 21 21').node;
     outline.setAttribute('class','palm-ui-checkbox__mark');mixed.setAttribute('class','palm-ui-checkbox__mark palm-ui-checkbox__mixed');
-    box.append(input,outline,mixed);node.append(box);
+    box.append(input,outline);node.append(box);
+    let mark=outline;
     return {node,input,sync(checked,indeterminate,disabled,label){
       // Table selection is model-owned, not an independent form value. Keep
       // the native reset baseline aligned with the last committed selection.
@@ -225,9 +226,10 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
       if(input.indeterminate!==indeterminate)input.indeterminate=indeterminate;
       if(input.disabled!==disabled)input.disabled=disabled;
       if(input.getAttribute('aria-label')!==label)input.setAttribute('aria-label',label);
-      const outlineDisplay=indeterminate?'none':'',mixedDisplay=indeterminate?'':'none';
-      if(outline.style.display!==outlineDisplay)outline.style.display=outlineDisplay;
-      if(mixed.style.display!==mixedDisplay)mixed.style.display=mixedDisplay;
+      // The shared checkbox CSS reveals the active mark immediately after
+      // the input. Preserve the input (and focus) and reuse both SVG nodes.
+      const nextMark=indeterminate?mixed:outline;
+      if(mark!==nextMark){mark.replaceWith(nextMark);mark=nextMark;}
     }};
   }
   const region=el('div','palm-ui-table');region.setAttribute('role','region');region.tabIndex=0;
