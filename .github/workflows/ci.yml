@@ -49,6 +49,8 @@ jobs:
       - run: npm run test:browser
       - name: Verify native table focus, commit, selection and sort ownership in WebKit
         run: npx playwright test --browser=webkit --workers=1 tests/browser/table.spec.mjs tests/browser/table-dom-commit.spec.mjs tests/browser/table-header-focus.spec.mjs tests/browser/table-columnless-keys.spec.mjs tests/browser/table-selection-intents.spec.mjs tests/browser/table-bulk-cancellation.spec.mjs tests/browser/table-sort-ownership.spec.mjs
+      - name: Verify dense selection work budget in WebKit
+        run: npx playwright test --browser=webkit --workers=1 tests/browser/table-dense-selection-scale.spec.mjs
       - name: Measure browser execution coverage (non-benchmark suite)
         run: npm run test:browser:coverage
       - name: Upload browser coverage
