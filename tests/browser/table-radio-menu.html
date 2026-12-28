@@ -1,0 +1,13 @@
+<!doctype html><html lang="en" data-palm-theme="midnight"><head><meta charset="utf-8"><title>Table radio menu</title></head><body>
+<button id="outside">Outside</button><main id="table" style="max-width:680px"></main>
+<script type="module">
+import '@palmui/tokens/palm.css';import '@palmui/styles/index.css';import '@palmui/popover/dropdown-menu.css';import '../../styles/index.css';
+import {mountTable} from '../../dist/index.js';
+const rows=[{id:'a',label:'Alpha'},{id:'b',label:'Beta'}],events=[],selection=[];
+const binding=mountTable(document.getElementById('table'),{caption:'Radio table',rows,rowKey:r=>r.id,columns:[{key:'label',label:'Name',value:r=>r.label}],selectable:true,selectedKeys:['hidden'],
+ rowSelectionLabel:r=>'Select '+r.label,selectAllLabel:'Select page',
+ rowMenu:r=>[{id:'priority',items:[{id:'edit',label:'Edit'},{id:'low',label:'Low',checked:r.id==='a'},{id:'high',label:'High',checked:r.id==='b'}]}],
+ onRowAction:a=>events.push([a.key,a.item.id,a.item.checked]),onSelectionChange:keys=>selection.push([...keys])});
+window.radioTable={state:()=>({events,selection,keys:[...binding.getSnapshot().selectedKeys]}),destroy:()=>binding.destroy()};
+document.body.dataset.ready='true';
+</script></body></html>
