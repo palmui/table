@@ -47,8 +47,8 @@ jobs:
         run: npm run test:coverage
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:browser
-      - name: Verify native table focus, commit ownership and selection contracts in WebKit
-        run: npx playwright test --browser=webkit --workers=1 tests/browser/table.spec.mjs tests/browser/table-dom-commit.spec.mjs tests/browser/table-header-focus.spec.mjs tests/browser/table-columnless-keys.spec.mjs tests/browser/table-selection-intents.spec.mjs tests/browser/table-bulk-cancellation.spec.mjs
+      - name: Verify native table focus, commit, selection and sort ownership in WebKit
+        run: npx playwright test --browser=webkit --workers=1 tests/browser/table.spec.mjs tests/browser/table-dom-commit.spec.mjs tests/browser/table-header-focus.spec.mjs tests/browser/table-columnless-keys.spec.mjs tests/browser/table-selection-intents.spec.mjs tests/browser/table-bulk-cancellation.spec.mjs tests/browser/table-sort-ownership.spec.mjs
       - name: Measure browser execution coverage (non-benchmark suite)
         run: npm run test:browser:coverage
       - name: Upload browser coverage
