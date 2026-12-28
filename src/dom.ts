@@ -175,7 +175,12 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     return completed&&!disposed;
   }
   columnKeys(options.columns);
-  let entries=options.columns.length?createTableEntries(options.rows,options.rowKey):[];
+  function prepareEntries(config:NativeTableOptions<Row>):TableRowEntry<Row>[] {
+    // Row identity is validated before adoption even without a presentation.
+    const validated=createTableEntries(config.rows,config.rowKey);
+    return config.columns.length?validated:[];
+  }
+  let entries=prepareEntries(options);
   let sort=copySort(options.sort),selected=immutable([...new Set(options.selectedKeys??[])]);
   let collator=tableCollator(options.locale);
   const orderRows=()=>immutable(sortTableRows(entries,options.columns,sort,options.sortMode,collator).map(entry=>Object.freeze(entry)));
@@ -535,7 +540,7 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
     if(disposed||ticket!==revision)return;
     const rebuild=config.columns!==previous.columns||Boolean(config.selectable)!==Boolean(previous.selectable)||config.renderCell!==previous.renderCell;
     const dataChanged=Object.hasOwn(next,'rows')||config.rowKey!==previous.rowKey||config.columns!==previous.columns;
-    const nextEntries=dataChanged?(config.columns.length?createTableEntries(config.rows,config.rowKey):[]):entries;
+    const nextEntries=dataChanged?prepareEntries(config):entries;
     if(disposed||ticket!==revision)return;
     const proposed=Object.hasOwn(next,'sort')?copySort(next.sort):sort,nextSort=sortEquals(sort,proposed)?sort:proposed;
     const sortChanged=nextSort!==sort;
