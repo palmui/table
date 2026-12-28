@@ -624,9 +624,9 @@ export function mountTable<Row>(host:HTMLElement,initial:NativeTableOptions<Row>
         }
       }
     });
-    on(clear,'click',clearSelection);
+    on(clear,'click',event=>{if(!event.defaultPrevented)clearSelection();});
     on(actions,'click',event=>{
-      const target=event.target;if(!(target instanceof view!.Element)||options.bulkActionsPending||!selected.length||!options.selectable)return;
+      const target=event.target;if(event.defaultPrevented||!(target instanceof view!.Element)||options.bulkActionsPending||!selected.length||!options.selectable)return;
       const button=target.closest<HTMLButtonElement>('button'),action=button?bulkButtons.get(button):undefined;
       if(action&&!action.disabled)options.onBulkAction?.(action,bulkContext());
     });

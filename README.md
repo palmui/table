@@ -41,6 +41,8 @@ The model accepts typed string or finite numeric keys and rejects duplicate keys
 
 Queued checkbox changes apply their captured checked state to the latest committed selection; modifier gestures toggle relative to that selection. Controlled proposals use only committed keys (including immediate caller acceptance), not unaccepted proposals. A retired row view cannot change selection, even if its key returns in a new view. Select-all applies to keys from the gesture's page that are still present when it executes, not newly arrived keys. Off-page keys already selected remain selected.
 
+Bulk buttons and Clear respect a click already canceled by the application, as sort buttons do. Calling `clearSelection()` directly does not depend on a click event and retains its normal selectable/pending policy.
+
 `renderBulkAction(action, document)` customizes action contents while keeping their accessible labels and pending/disabled policy. Changing the external sort closes any open row menu. Replacing rows or their menu policy during menu preparation or selection invalidates the obsolete action, including replacements with the same row key; reopening resolves the current row. Use a matching Popover archive with menu lifecycle protection. Clearing the selection restores focus from the removed bulk panel unless the application has already moved focus elsewhere. Row reconciliation likewise preserves newer focus in enclosing DOM trees. Use a compatible Core archive exporting `activeElementInTree` and `canRestoreFocus` (see the pinned dependencies).
 
 ## Component guides
